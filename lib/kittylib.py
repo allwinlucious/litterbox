@@ -10,9 +10,9 @@ class KittyError(Exception):
 
 
 def state_dir(*parts):
-    """Runtime files: ${XDG_STATE_HOME:-~/.local/state}/kitty-agents/..."""
+    """Runtime files: ${XDG_STATE_HOME:-~/.local/state}/litterbox/..."""
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    path = os.path.join(base, "kitty-agents", *parts)
+    path = os.path.join(base, "litterbox", *parts)
     os.makedirs(path, exist_ok=True)
     return path
 

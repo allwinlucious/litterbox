@@ -42,7 +42,7 @@ tab_tests() {
 
   # kitty restarted: window ids start over, so results from an earlier kitty must not count
   next=$(( $(kitten @ ls | jq '[.[].tabs[].windows[].id] | max') + 1 ))
-  SD=${XDG_STATE_HOME:-$HOME/.local/state}/kitty-agents/stages; mkdir -p "$SD"
+  SD=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/stages; mkdir -p "$SD"
   for i in 0 1 2 3 4 5; do echo 0 > "$SD/$((next+i)).exit"; echo "$KITTY_WINDOW_ID" > "$SD/$((next+i)).owner"; done
   id=$($K tab --stage t-stale -- sh -c 'sleep 3; exit 5'); $K wait "$id" --timeout 20; rc=$?
   for i in 0 1 2 3 4 5; do rm -f "$SD/$((next+i)).exit" "$SD/$((next+i)).owner"; done

@@ -1,8 +1,8 @@
-"""Install or remove kitty-agents for Claude Code, Codex, Cursor CLI and Antigravity.
+"""Install or remove litterbox for Claude Code, Codex, Cursor CLI and Antigravity.
 
 Run through ../install.sh. Every change is marked so --uninstall removes only
-what this script added: hook commands end in "kitty-agents-hook AGENT EVENT",
-text blocks sit between "# >>> kitty-agents >>>" and "# <<< kitty-agents <<<".
+what this script added: hook commands end in "litterbox-hook AGENT EVENT",
+text blocks sit between "# >>> litterbox >>>" and "# <<< litterbox <<<".
 """
 import argparse
 import glob
@@ -16,11 +16,11 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-HOOK = os.path.join(ROOT, "hooks", "kitty-agents-hook")
-BEGIN, END = "# >>> kitty-agents >>>", "# <<< kitty-agents <<<"
+HOOK = os.path.join(ROOT, "hooks", "litterbox-hook")
+BEGIN, END = "# >>> litterbox >>>", "# <<< litterbox <<<"
 HOME = os.path.expanduser("~")
 EVENTS = ("session-start", "running", "needs", "stop", "failed", "end")
-OURS = re.compile(r"""kitty-agents-hook['"]? (claude|codex|cursor|agy) (%s)$""" % "|".join(EVENTS))
+OURS = re.compile(r"""litterbox-hook['"]? (claude|codex|cursor|agy) (%s)$""" % "|".join(EVENTS))
 
 
 def codex_home():
@@ -60,7 +60,7 @@ class Run:
         print(("[dry run] " if self.dry else "") + msg)
 
     def backup(self, path):
-        base = "%s.bak-kitty-agents-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
+        base = "%s.bak-litterbox-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
         dest, n = base, 1
         while os.path.exists(dest):
             dest, n = "%s.%d" % (base, n), n + 1
@@ -80,7 +80,7 @@ class Run:
         if now is not None:
             self.backup(real)
         os.makedirs(os.path.dirname(real), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".kitty-agents-")
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".litterbox-")
         try:
             with os.fdopen(fd, "w") as f:
                 f.write(text)
@@ -118,16 +118,16 @@ def ours(handler):
 # ---------------------------------------------------------------- hook files
 
 def strip_hooks(style, data):
-    """Remove kitty-agents handlers in place; leave everything else as it was.
+    """Remove litterbox handlers in place; leave everything else as it was.
     Returns True if anything was removed."""
     if style == "agy":
-        group = data.get("kitty-agents")
+        group = data.get("litterbox")
         if group is None:
             return False
         if not isinstance(group, dict) or any(
                 not ours(h) for v in group.values() if isinstance(v, list) for h in v):
-            raise Skip("its \"kitty-agents\" entry holds hooks that aren't ours")
-        del data["kitty-agents"]
+            raise Skip("its \"litterbox\" entry holds hooks that aren't ours")
+        del data["litterbox"]
         return True
     hooks = data.get("hooks")
     if hooks is None:
@@ -164,7 +164,7 @@ def add_hooks(agent, spec, data):
     def timeout(ev):
         return 3 if (agent, ev) == ("codex", "SessionEnd") else 5   # Codex caps SessionEnd at 3 s
     if spec["style"] == "agy":
-        data["kitty-agents"] = {ev: [{"type": "command", "command": command(agent, e), "timeout": timeout(ev)}]
+        data["litterbox"] = {ev: [{"type": "command", "command": command(agent, e), "timeout": timeout(ev)}]
                                 for ev, e in spec["events"].items()}
         return
     if spec["style"] == "cursor":
@@ -202,7 +202,7 @@ def agent_hooks(run, agent, spec, install):
             return
         if not install and data in ({}, {"version": 1}):
             if run.remove(path):
-                run.say("%s: removed %s (it only held kitty-agents hooks)" % (spec["name"], path))
+                run.say("%s: removed %s (it only held litterbox hooks)" % (spec["name"], path))
             return
         text = json.dumps(data, indent=2) + "\n"
         if old is not None and json.loads(old) == data:
@@ -279,11 +279,11 @@ def kitty_conf(run, install):
         if found.get("allow_remote_control") in ("socket-only", "socket", "yes", "y", "true") and "listen_on" in found:
             run.say("kitty: remote control is already on")
         else:
-            run.notes.append("kitty: %s (or a file it includes) already sets %s; left it alone. kitty-agents needs "
+            run.notes.append("kitty: %s (or a file it includes) already sets %s; left it alone. litterbox needs "
                              "`allow_remote_control socket-only` and a `listen_on unix:...` socket."
                              % (path, " and ".join(k for k in ("allow_remote_control", "listen_on") if k in found)))
         return
-    lines = ["# Lets coding agents open windows beside themselves (kitty-agents).",
+    lines = ["# Lets coding agents open windows beside themselves (litterbox).",
              "allow_remote_control socket-only", "listen_on " + socket_setting()]
     if run.write(path, with_block(old or "", lines), old):
         run.say("kitty: turned on remote control in %s (restart kitty to apply)" % path)
@@ -296,14 +296,14 @@ def shell_rc(run, install):
         run.notes.append("shell: %s isn't zsh or bash; source %s/shell/init.sh yourself for Claude teammate panes"
                          % (shell or "your shell", ROOT))
         return
-    line = "export KITTY_AGENTS_DIR=%s; . \"$KITTY_AGENTS_DIR/shell/init.sh\"" % shlex.quote(ROOT)
+    line = "export LITTERBOX_DIR=%s; . \"$LITTERBOX_DIR/shell/init.sh\"" % shlex.quote(ROOT)
     for path in ([rcs[shell]] if install else rcs.values()):
         old = read(path)
         if install:
             if run.write(path, with_block(old or "", [line]), old):
                 run.say("shell: %s now loads shell/init.sh (Claude teammates as kitty panes)" % path)
         elif old and BEGIN in old and run.write(path, drop_block(old), old):
-            run.say("shell: removed kitty-agents from %s" % path)
+            run.say("shell: removed litterbox from %s" % path)
 
 
 def bin_links(run, install):
@@ -334,10 +334,10 @@ def found(spec):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="install.sh", description="Install kitty-agents for your coding agents.")
+    p = argparse.ArgumentParser(prog="install.sh", description="Install litterbox for your coding agents.")
     p.add_argument("--agents", help="comma-separated: %s (default: the ones found)" % ",".join(AGENTS))
     p.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
-    p.add_argument("--uninstall", action="store_true", help="remove everything kitty-agents added")
+    p.add_argument("--uninstall", action="store_true", help="remove everything litterbox added")
     p.add_argument("--no-kitty-conf", action="store_true", help="don't touch kitty.conf")
     p.add_argument("--no-shell", action="store_true", help="don't touch ~/.zshrc or ~/.bashrc")
     a = p.parse_args()

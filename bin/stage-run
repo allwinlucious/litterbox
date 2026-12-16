@@ -7,8 +7,8 @@ result=$1 log=$2 name=$3; shift 3
 close=0; [ "$1" = --close-on-success ] && { close=1; shift; }
 [ "$1" = -- ] && shift
 dir=$(cd "$(dirname "$0")/.." && pwd)
-export KITTY_AGENTS_APP="Stage $name"
-hook() { "$dir/hooks/kitty-agents-hook" stage "$@"; }
+export LITTERBOX_APP="Stage $name"
+hook() { "$dir/hooks/litterbox-hook" stage "$@"; }
 
 hup=
 trap 'hup=1' HUP TERM            # tab closed or replaced: record nothing

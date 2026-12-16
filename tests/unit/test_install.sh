@@ -11,8 +11,8 @@ setup_home() {
   printf 'export FOO=1\n' > "$HOME/.zshrc"
   cp "$HOME/.claude/settings.json" "$T/claude.orig"; cp "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig"; cp "$HOME/.zshrc" "$T/zshrc.orig"
 }
-cmd_for() { printf '%s %s %s' "$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$ROOT/hooks/kitty-agents-hook")" "$1" "$2"; }
-snapshot() { (cd "$HOME" && find . -type f ! -name '*.bak-kitty-agents-*' | sort | xargs cat) | shasum; }
+cmd_for() { printf '%s %s %s' "$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$ROOT/hooks/litterbox-hook")" "$1" "$2"; }
+snapshot() { (cd "$HOME" && find . -type f ! -name '*.bak-litterbox-*' | sort | xargs cat) | shasum; }
 
 setup_home
 "$INSTALL" >"$T/out" 2>&1; rc=$?
@@ -26,14 +26,14 @@ jq -e --arg c "$(cmd_for codex needs)" '[.hooks.PermissionRequest[].hooks[].comm
   ok codex_hooks || bad codex_hooks "$(cat "$HOME/.codex/hooks.json" 2>&1)"
 jq -e --arg c "$(cmd_for cursor running)" '.version == 1 and ([.hooks.beforeSubmitPrompt[].command] | index($c) != null)' "$HOME/.cursor/hooks.json" >/dev/null &&
   ok cursor_hooks || bad cursor_hooks "$(cat "$HOME/.cursor/hooks.json" 2>&1)"
-jq -e --arg c "$(cmd_for agy running)" '.["kitty-agents"].PreInvocation[0].command == $c and (.["kitty-agents"] | has("SessionStart") and has("Stop"))' "$HOME/.gemini/config/hooks.json" >/dev/null &&
+jq -e --arg c "$(cmd_for agy running)" '.["litterbox"].PreInvocation[0].command == $c and (.["litterbox"] | has("SessionStart") and has("Stop"))' "$HOME/.gemini/config/hooks.json" >/dev/null &&
   ok agy_hooks || bad agy_hooks "$(cat "$HOME/.gemini/config/hooks.json" 2>&1)"
 grep -qx 'allow_remote_control socket-only' "$HOME/.config/kitty/kitty.conf" && grep -q '^listen_on unix:.*kitty-{kitty_pid}$' "$HOME/.config/kitty/kitty.conf" &&
   grep -qx 'font_size 13' "$HOME/.config/kitty/kitty.conf" && ok kitty_conf_block || bad kitty_conf_block "$(cat "$HOME/.config/kitty/kitty.conf")"
 [ "$(grep -c 'shell/init.sh' "$HOME/.zshrc")" = 1 ] && ok zshrc_line || bad zshrc_line "$(cat "$HOME/.zshrc")"
 [ "$(readlink "$HOME/.local/bin/kpane")" = "$ROOT/bin/kpane" ] && [ "$(readlink "$HOME/.local/bin/stage")" = "$ROOT/bin/stage" ] &&
   ok bin_links || bad bin_links "$(ls -l "$HOME/.local/bin" 2>&1)"
-compgen -G "$HOME/.claude/settings.json.bak-kitty-agents-*" >/dev/null && ok backup_made || bad backup_made "$(ls "$HOME/.claude")"
+compgen -G "$HOME/.claude/settings.json.bak-litterbox-*" >/dev/null && ok backup_made || bad backup_made "$(ls "$HOME/.claude")"
 
 before=$(snapshot); "$INSTALL" >/dev/null 2>&1
 [ "$(snapshot)" = "$before" ] && ok idempotent || bad idempotent "second install changed files"
@@ -67,7 +67,7 @@ setup_home; rm "$T/bin/agy"
 # --- review fixes ---------------------------------------------------------
 # unusual shapes and look-alike user hooks survive install + uninstall
 setup_home
-printf '{"hooks": {"Foo": {"not": "a list"}, "Bar": [], "Stop": [{"hooks": [{"type": "command", "command": "echo kitty-agents-hook is great"}]}]}}\n' > "$C"
+printf '{"hooks": {"Foo": {"not": "a list"}, "Bar": [], "Stop": [{"hooks": [{"type": "command", "command": "echo litterbox-hook is great"}]}]}}\n' > "$C"
 cp "$C" "$T/claude.orig"
 "$INSTALL" --agents claude >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
 [ "$(jq -S . "$C")" = "$(jq -S . "$T/claude.orig")" ] && ok unusual_shapes_preserved || bad unusual_shapes_preserved "$(cat "$C")"
@@ -100,7 +100,7 @@ setup_home; W="$T/we ird \$x & y"; mkdir -p "$W"; cp -R "$ROOT/." "$W/"
 "$W/install.sh" --agents cursor,claude >/dev/null 2>&1
 cmd=$(jq -r '.hooks.beforeSubmitPrompt[0].command' "$HOME/.cursor/hooks.json")
 [ "$(echo '{}' | sh -c "$cmd")" = '{"continue":true}' ] && ok quoted_hook_command || bad quoted_hook_command "$cmd"
-( unset KITTY_AGENTS_DIR; . "$HOME/.zshrc" 2>/dev/null; [ "$(cd "$KITTY_AGENTS_DIR" && pwd -P)" = "$(cd "$W" && pwd -P)" ] ) && ok quoted_rc_line || bad quoted_rc_line "$(cat "$HOME/.zshrc")"
+( unset LITTERBOX_DIR; . "$HOME/.zshrc" 2>/dev/null; [ "$(cd "$LITTERBOX_DIR" && pwd -P)" = "$(cd "$W" && pwd -P)" ] ) && ok quoted_rc_line || bad quoted_rc_line "$(cat "$HOME/.zshrc")"
 
 # CODEX_HOME is respected; Codex SessionEnd stays within its 3 s limit
 setup_home; export CODEX_HOME=$T/codexhome

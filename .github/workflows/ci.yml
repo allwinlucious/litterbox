@@ -15,6 +15,6 @@ jobs:
         run: tests/run.sh
       - name: Shellcheck
         if: runner.os == 'Linux'
-        run: shellcheck -S warning install.sh bin/stage bin/stage-run hooks/kitty-agents-hook shell/init.sh tests/run.sh tests/unit/*.sh tests/live/*.sh
+        run: shellcheck -S warning install.sh bin/stage bin/stage-run hooks/litterbox-hook shell/init.sh tests/run.sh tests/unit/*.sh tests/live/*.sh
       - name: Python syntax
         run: python3 -m py_compile bin/kpane tmux-shim/tmux tmux-shim/pane-runner lib/*.py

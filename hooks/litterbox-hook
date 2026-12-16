@@ -1,6 +1,6 @@
 #!/bin/bash
-# kitty-agents hook for coding agents running in kitty.
-#   kitty-agents-hook AGENT EVENT      (hook JSON on stdin)
+# litterbox hook for coding agents running in kitty.
+#   litterbox-hook AGENT EVENT      (hook JSON on stdin)
 # AGENT: claude | codex | cursor | agy | stage
 # EVENT: session-start | running | needs | stop | failed | end
 #
@@ -18,7 +18,7 @@ in_kitty() { [ -n "$KITTY_WINDOW_ID" ] && [ -n "$KITTY_LISTEN_ON" ]; }
 
 case $agent in
   claude) app="Claude Code" ;; codex) app=Codex ;; cursor) app=Cursor ;;
-  agy) app=Antigravity ;; *) app=${KITTY_AGENTS_APP:-$agent} ;;
+  agy) app=Antigravity ;; *) app=${LITTERBOX_APP:-$agent} ;;
 esac
 cwd=$(field '.cwd // .workspace_roots[0] // .workspacePaths[0]'); cwd=${cwd:-$PWD}
 project=$(basename "$cwd")
@@ -106,7 +106,7 @@ window_focused() {
 # when this window is not the one the user is looking at.
 alert() { # title body
   window_focused && return
-  local tty b64t b64b id="kitty-agents-$W"
+  local tty b64t b64b id="litterbox-$W"
   tty=$TTY; [ -n "$tty" ] && [ -w "$tty" ] || return
   b64t=$(printf '%s' "$1" | base64 | tr -d '\n')
   b64b=$(printf '%s' "$2" | tr -d '\000-\010\013-\037' | base64 | tr -d '\n')
@@ -116,7 +116,7 @@ alert() { # title body
 
 # The kitty calls get at most a second, so a slow kitty never holds up the
 # agent; normally they finish first, which keeps events in order.
-# (KITTY_AGENTS_SYNC=1 runs them in the foreground, for tests.)
+# (LITTERBOX_SYNC=1 runs them in the foreground, for tests.)
 kitty_work() {
   case $event in
     session-start)
@@ -144,7 +144,7 @@ kitty_work() {
 
 if in_kitty; then
   case $event in needs | stop | failed) TTY=$(agent_tty) ;; esac   # before the hook's parent can go away
-  if [ "${KITTY_AGENTS_SYNC:-0}" = 1 ]; then kitty_work
+  if [ "${LITTERBOX_SYNC:-0}" = 1 ]; then kitty_work
   else
     kitty_work </dev/null >/dev/null 2>&1 &
     pid=$! i=0

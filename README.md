@@ -1,4 +1,4 @@
-# kitty-agents
+# litterbox
 
 Make [kitty](https://sw.kovidgoyal.net/kitty/) a good home for coding agents: Claude Code, Codex, Cursor CLI and Antigravity.
 
@@ -33,8 +33,8 @@ Cursor CLI runs these hooks in its interactive mode; `--print` and ACP sessions 
 ## Install
 
 ```bash
-git clone https://github.com/allwinlucious/kitty-agents ~/.local/share/kitty-agents
-~/.local/share/kitty-agents/install.sh
+git clone https://github.com/allwinlucious/litterbox ~/.local/share/litterbox
+~/.local/share/litterbox/install.sh
 ```
 
 Then restart kitty. In Codex, run `/hooks` once to trust the new hooks.
@@ -46,7 +46,7 @@ The installer finds the agents you have and:
 - loads `shell/init.sh` from `~/.zshrc` or `~/.bashrc`, so `claude` starts with the tmux stand-in in kitty
 - links `kpane` and `stage` into `~/.local/bin` (make sure that's on your `PATH`)
 
-It backs up every file it changes (`*.bak-kitty-agents-<time>`), writes atomically, follows symlinked dotfiles, and running it again changes nothing. A config it can't parse safely is left alone and reported. `CODEX_HOME` is respected.
+It backs up every file it changes (`*.bak-litterbox-<time>`), writes atomically, follows symlinked dotfiles, and running it again changes nothing. A config it can't parse safely is left alone and reported. `CODEX_HOME` is respected.
 
 | Option | |
 |---|---|
@@ -55,13 +55,13 @@ It backs up every file it changes (`*.bak-kitty-agents-<time>`), writes atomical
 | `--no-kitty-conf`, `--no-shell` | leave `kitty.conf` or your shell rc alone |
 | `--uninstall` | remove everything it added |
 
-**Update:** `cd ~/.local/share/kitty-agents && git pull && ./install.sh`
+**Update:** `cd ~/.local/share/litterbox && git pull && ./install.sh`
 
 ### Or let your agent install it
 
 Tell your agent:
 
-> Install kitty-agents by following https://github.com/allwinlucious/kitty-agents/blob/main/INSTALL-FOR-AGENTS.md
+> Install litterbox by following https://github.com/allwinlucious/litterbox/blob/main/INSTALL-FOR-AGENTS.md
 
 It shows you what will change and asks before running the installer.
 
@@ -96,14 +96,14 @@ stage --done                               # clear that title
 
 With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code puts teammates in split panes only inside tmux or iTerm2. In kitty, `shell/init.sh` starts `claude` with `TMUX` pointing at a stand-in (`tmux-shim/tmux`) that turns the tmux commands Claude sends into kitty splits. Teammates stack in one column beside the lead, and focus stays with you.
 
-- `KITTY_AGENTS_TEAMS=0` turns it off.
-- Wrap your own launcher the same way: `alias c='_kitty_agents_env claude --model opus'`.
+- `LITTERBOX_TEAMS=0` turns it off.
+- Wrap your own launcher the same way: `alias c='_litterbox_env claude --model opus'`.
 
 ## How it works
 
 | File | What it does |
 |---|---|
-| `hooks/kitty-agents-hook` | The one hook every agent calls: loads `rules.md` at session start, sets the tab colour and alerts, and answers in each agent's format |
+| `hooks/litterbox-hook` | The one hook every agent calls: loads `rules.md` at session start, sets the tab colour and alerts, and answers in each agent's format |
 | `rules.md` | What agents are told at session start |
 | `bin/kpane` | Helper windows and stage tabs beside the calling agent |
 | `bin/stage`, `bin/stage-run` | Workflow stages: a tab in kitty, inline elsewhere |
@@ -112,7 +112,7 @@ With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code 
 | `lib/kittylib.py` | Shared `kitten @` helpers |
 | `lib/install.py` | The installer |
 
-Runtime files (stage logs, tmux log) live in `${XDG_STATE_HOME:-~/.local/state}/kitty-agents`.
+Runtime files (stage logs, tmux log) live in `${XDG_STATE_HOME:-~/.local/state}/litterbox`.
 
 ## Tests
 
