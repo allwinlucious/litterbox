@@ -1,36 +1,68 @@
+<div align="center">
+
 # litterbox
 
-Make [kitty](https://sw.kovidgoyal.net/kitty/) a good home for coding agents: Claude Code, Codex, Cursor CLI and Antigravity.
+**Your coding agents, house-trained for [kitty](https://sw.kovidgoyal.net/kitty/).**
 
-- **Tab status.** Each agent's tab turns blue while it works, orange when it needs your input, red when it fails, and plain when it's done. If you're looking elsewhere, you get the bell and a desktop alert ("Codex · Completed in my-app").
-- **Helper windows.** Agents open a dev server, test watcher or shell in a split beside themselves with `kpane`, read its output, and close it when done. Your focus never moves.
-- **Images.** Agents show you screenshots and plots in a split (`kpane image`, using `kitten icat`).
-- **Workflow stages in tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
-- **Claude Code teammates as panes.** Agent-team teammates open as kitty splits beside the lead, through a small tmux stand-in. No tmux needed.
-- **House rules.** Each agent is told, at session start, to keep out of your way: never steal focus, never touch windows it didn't open, never type into another agent's window.
+Tab status, helper panes, workflow tabs and teammate splits for
+Claude Code, Codex, Cursor CLI and Antigravity, without giving up your focus.
 
-Nothing changes outside kitty: the hooks do nothing there, and `stage` runs commands in place.
+[![CI](https://github.com/allwinlucious/litterbox/actions/workflows/ci.yml/badge.svg)](https://github.com/allwinlucious/litterbox/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
+![kitty 0.51+](https://img.shields.io/badge/kitty-0.51%2B-orange)
 
-## What each agent gets
+[Install](#install) · [Features](#features) · [Agents](#supported-agents) · [Stage tabs](#stage-tabs) · [How it works](#how-it-works) · [FAQ](#faq)
+
+</div>
+
+<!-- Demo: add assets/demo.gif here (a 20-second recording: agent working, tab turns blue, a helper opens beside it, a stage tab goes red). -->
+
+---
+
+## Why
+
+Running several coding agents in one terminal gets messy fast. You can't tell which one is waiting on you, helpers steal your focus, and every tool invents its own way to show output. [cmux](https://github.com/manaflow-ai/cmux) solved this by building a new terminal. **litterbox does it inside the terminal you already use:** kitty has the window, tab and remote-control features it needs, so litterbox connects them to your agents through each agent's own hooks.
+
+```text
+ ┌ api · Claude Code ┐┌ web · Codex ┐┌ review · api ┐┌ docs · Cursor ┐
+ │      running      ││ needs input ││    failed    ││     idle      │
+ └───────────────────┘└─────────────┘└──────────────┘└───────────────┘
+ ┌──────────────────────────────────────┬──────────────────────────────┐
+ │                                      │ dev server   (kpane run)     │
+ │  claude                              ├──────────────────────────────┤
+ │  > add the login page …              │ npm test --watch             │
+ │                                      ├──────────────────────────────┤
+ │                                      │ screenshot.png (kpane image) │
+ └──────────────────────────────────────┴──────────────────────────────┘
+```
+
+## Features
+
+- **Tab status at a glance.** Tabs turn blue while an agent works, orange when it needs you, red when it fails, and clear when it's done. If you're looking elsewhere, you get the bell and a desktop alert such as *"Codex · Completed in web"*.
+- **Helpers that stay out of your way.** Agents open dev servers, test watchers and shells in one column beside themselves with `kpane`, read their output, and close them when finished. Your focus never moves.
+- **Images in the terminal.** Agents show screenshots and plots in a split with `kpane image`, using `kitten icat`.
+- **Workflow stages as tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
+- **Claude Code teammates as splits.** Agent-team teammates open as kitty splits beside the lead through a small tmux stand-in. You don't need tmux.
+- **House rules.** At session start, each agent learns how to behave in your terminal: never steal focus, never touch windows it didn't open, and never type into another agent's window.
+- **Invisible elsewhere.** Outside kitty the hooks do nothing, so the same config works over ssh, in other terminals and in CI.
+
+## Supported agents
 
 | | Claude Code | Codex | Cursor CLI | Antigravity |
-|---|---|---|---|---|
-| Rules at session start | yes | yes | yes | yes |
-| Running / done colours and alerts | yes | yes | yes | yes |
-| "Failed" colour and alert | yes | no event for it | yes | yes |
-| "Needs input" colour and alert | yes | yes (approval prompts) | no event for it | no event for it |
-| `kpane`, `stage`, images | yes | yes | yes | yes |
-| Teammates as split panes | yes (agent teams) | — | — | — |
+|---|:---:|:---:|:---:|:---:|
+| House rules at session start | ✅ | ✅ | ✅ | ✅ |
+| Running and done status, alerts | ✅ | ✅ | ✅ | ✅ |
+| Failed status | ✅ | — ¹ | ✅ | ✅ |
+| Needs-input status | ✅ | ✅ | — ¹ | — ¹ |
+| `kpane`, `stage`, images | ✅ | ✅ | ✅ | ✅ |
+| Teammates as splits | ✅ | — ² | — ² | — ² |
 
-Cursor CLI runs these hooks in its interactive mode; `--print` and ACP sessions currently skip some of them.
-
-## Requirements
-
-- kitty (tested with 0.51) on macOS or Linux, with the `splits` layout enabled (`enabled_layouts splits,stack`, or `*`): helpers and teammates open as splits
-- `python3`, `jq`, `git`
-- One or more of: `claude`, `codex`, `cursor-agent`, `agy`
+<sub>¹ The agent has no hook event for it. ² Only Claude Code drives tmux for its teammates. Cursor CLI runs these hooks in interactive mode; `--print` and ACP sessions skip some of them.</sub>
 
 ## Install
+
+**Requirements:** kitty 0.51 or later on macOS or Linux, with the `splits` layout enabled; `python3`, `jq` and `git`; and at least one of `claude`, `codex`, `cursor-agent` or `agy`.
 
 ```bash
 git clone https://github.com/allwinlucious/litterbox ~/.local/share/litterbox
@@ -39,93 +71,146 @@ git clone https://github.com/allwinlucious/litterbox ~/.local/share/litterbox
 
 Then restart kitty. In Codex, run `/hooks` once to trust the new hooks.
 
-The installer finds the agents you have and:
+<details>
+<summary><b>What the installer changes</b></summary>
 
-- adds its hooks to each agent's user config (`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.cursor/hooks.json`, `~/.gemini/config/hooks.json`), keeping your existing hooks
-- turns on kitty remote control in `kitty.conf`: `allow_remote_control socket-only`, with the socket in a folder only you can use (kitty's temp folder on macOS, `$XDG_RUNTIME_DIR` on Linux). If your config (or a file it includes) already sets remote control, it leaves it alone and tells you what's needed
-- loads `shell/init.sh` from `~/.zshrc` or `~/.bashrc`, so `claude` starts with the tmux stand-in in kitty
-- links `kpane` and `stage` into `~/.local/bin` (make sure that's on your `PATH`)
+<br>
 
-It backs up every file it changes (`*.bak-litterbox-<time>`), writes atomically, follows symlinked dotfiles, and running it again changes nothing. A config it can't parse safely is left alone and reported. `CODEX_HOME` is respected.
+- **Agent hooks:** added to `~/.claude/settings.json`, `$CODEX_HOME/hooks.json`, `~/.cursor/hooks.json` and `~/.gemini/config/hooks.json`. Your existing hooks are kept.
+- **kitty remote control:** turned on in `kitty.conf` (`allow_remote_control socket-only`), with the socket in a folder only you can use: kitty's temp folder on macOS, `$XDG_RUNTIME_DIR` on Linux. If your config, or a file it includes, already sets remote control, the installer leaves it alone and tells you what's needed.
+- **Shell:** `~/.zshrc` or `~/.bashrc` loads `shell/init.sh`, so `claude` starts with the tmux stand-in in kitty.
+- **Commands:** `kpane` and `stage` are linked into `~/.local/bin`.
+
+Every file is backed up before it changes (`*.bak-litterbox-<time>`). Writes are atomic and follow symlinked dotfiles. Running the installer twice changes nothing, and a config it can't parse safely is reported and left untouched.
+
+</details>
 
 | Option | |
 |---|---|
-| `--agents claude,codex` | only these agents (`claude`, `codex`, `cursor`, `agy`) |
-| `--dry-run` | show what would change |
-| `--no-kitty-conf`, `--no-shell` | leave `kitty.conf` or your shell rc alone |
-| `--uninstall` | remove everything it added |
+| `--agents claude,codex` | Only these agents: `claude`, `codex`, `cursor`, `agy` |
+| `--dry-run` | Show what would change |
+| `--no-kitty-conf`, `--no-shell` | Leave `kitty.conf` or your shell rc alone |
+| `--uninstall` | Remove everything litterbox added |
 
-**Update:** `cd ~/.local/share/litterbox && git pull && ./install.sh`
+**Update:** `git -C ~/.local/share/litterbox pull && ~/.local/share/litterbox/install.sh`
 
-### Or let your agent install it
-
-Tell your agent:
+### Let your agent install it
 
 > Install litterbox by following https://github.com/allwinlucious/litterbox/blob/main/INSTALL-FOR-AGENTS.md
 
-It shows you what will change and asks before running the installer.
+The agent previews the changes, asks you, and then installs.
 
-## Commands
+## Usage
+
+Agents learn these commands at session start, so you rarely type them yourself.
 
 ```bash
 kpane run --title "dev server" -- npm run dev   # helper split beside the agent
 kpane run --hold -- npm test                    # keep the output after it exits
 kpane shell                                     # a shell for you
 kpane image shot.png                            # show images
-kpane ls | read ID --lines 80 | send ID 'q' --enter | close ID|--all
+kpane ls                                        # list your helpers
+kpane read <id> --lines 80                      # read a helper's output
+kpane close <id> | --all
 ```
-
-Agents learn these at session start; you rarely type them yourself.
 
 ## Stage tabs
 
-A workflow skill (any [Agent Skill](https://agentskills.io/), for any agent) calls `stage` at each step and never mentions kitty:
+Write your workflow as an ordinary [Agent Skill](https://agentskills.io/), for any agent, and call `stage` at each step. The skill never needs to mention kitty.
 
 ```bash
-stage review -- codex review --base main   # runs the command, exits with its code
+stage review -- codex review --base main   # runs the step and exits with its code
 stage plan                                 # a step the agent does itself: tab title "plan · <repo>"
 stage --done                               # clear that title
 ```
 
-- In kitty, the command runs in a background tab titled `review · <repo>` without moving your focus. The tab is blue while it runs. When it passes, the tab closes (`--keep` keeps it); when it fails, it turns red and stays open. Running the stage again replaces its tab. `stage` prints the last 80 lines of output.
-- `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait ID` picks it up again. Exit 125 means the tab was closed before the command finished.
-- Anywhere else (another terminal, ssh, CI) the command runs in place.
-- A suggested convention: list the stages in your skill's frontmatter, `metadata: {stages: "plan build review test docs lint push pr ci"}`.
+| | In kitty | Anywhere else |
+|---|---|---|
+| Where it runs | Its own background tab, `review · <repo>`; your focus stays put | Inline |
+| While running | Blue tab | — |
+| Passes | Tab closes (`--keep` keeps it) | Exit 0 |
+| Fails | Tab turns red and stays open | Its exit code |
+| Output | The last 80 lines and its exit code | As usual |
+
+Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
+
+**Tip:** list your stages in the skill's frontmatter, as in `metadata: {stages: "plan build review test docs lint push pr ci"}`.
 
 ## Claude Code teammates
 
-With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code puts teammates in split panes only inside tmux or iTerm2. In kitty, `shell/init.sh` starts `claude` with `TMUX` pointing at a stand-in (`tmux-shim/tmux`) that turns the tmux commands Claude sends into kitty splits. Teammates stack in one column beside the lead, and focus stays with you.
+With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code opens teammates in split panes only inside tmux or iTerm2. litterbox starts `claude` with `TMUX` pointing at a stand-in that turns those tmux commands into kitty splits. Teammates stack in one column beside the lead, and focus stays with you.
 
-- `LITTERBOX_TEAMS=0` turns it off.
-- Wrap your own launcher the same way: `alias c='_litterbox_env claude --model opus'`.
+- `LITTERBOX_TEAMS=0` turns this off.
+- To wrap your own launcher, use `alias c='_litterbox_env claude --model opus'`.
 
 ## How it works
 
-| File | What it does |
+```text
+ agent hook ──▶ hooks/litterbox-hook AGENT EVENT
+                 ├─ session-start ─▶ house rules into the agent's context (in its format)
+                 └─ running │ needs │ stop │ failed ─▶ kitten @ ─▶ tab colour, bell, desktop alert
+ agent shell ──▶ kpane / stage ──▶ kitten @ launch ─▶ splits and tabs beside the agent
+ claude ──▶ TMUX=stand-in ──▶ tmux-shim/tmux ──▶ kitten @ ─▶ teammate splits
+```
+
+| Path | Role |
 |---|---|
-| `hooks/litterbox-hook` | The one hook every agent calls: loads `rules.md` at session start, sets the tab colour and alerts, and answers in each agent's format |
-| `rules.md` | What agents are told at session start |
-| `bin/kpane` | Helper windows and stage tabs beside the calling agent |
+| `hooks/litterbox-hook` | The one hook every agent calls. It answers in each agent's own format. |
+| `rules.md` | The house rules agents get at session start |
+| `bin/kpane` | Helper windows and stage tabs |
 | `bin/stage`, `bin/stage-run` | Workflow stages: a tab in kitty, inline elsewhere |
-| `tmux-shim/tmux`, `tmux-shim/pane-runner` | tmux stand-in for Claude Code teammates |
-| `shell/init.sh` | Starts `claude` with the stand-in in kitty |
-| `lib/kittylib.py` | Shared `kitten @` helpers |
+| `tmux-shim/` | The tmux stand-in for Claude Code teammates |
+| `shell/init.sh` | Starts `claude` with the stand-in |
 | `lib/install.py` | The installer |
 
-Runtime files (stage logs, tmux log) live in `${XDG_STATE_HOME:-~/.local/state}/litterbox`.
+Runtime files such as stage logs live in `${XDG_STATE_HOME:-~/.local/state}/litterbox`.
 
-## Tests
+## FAQ
+
+<details>
+<summary><b>Does it change anything outside kitty?</b></summary>
+<br>
+No. The hooks check for kitty's remote-control socket and do nothing without it. They still give each agent the reply it expects, so nothing breaks. <code>stage</code> runs commands inline.
+</details>
+
+<details>
+<summary><b>Is turning on kitty remote control safe?</b></summary>
+<br>
+litterbox uses <code>socket-only</code>, so programs can't send control commands by printing escape codes. The socket lives in a folder only your user can open.
+</details>
+
+<details>
+<summary><b>Why does Codex ask me to trust hooks?</b></summary>
+<br>
+Codex runs user hooks only after you've reviewed them. Run <code>/hooks</code> once after installing, and again after updates that change the hooks.
+</details>
+
+<details>
+<summary><b>How do I remove it?</b></summary>
+<br>
+Run <code>~/.local/share/litterbox/install.sh --uninstall</code>. It removes exactly what it added.
+</details>
+
+## Roadmap
+
+- [ ] Browser pane (`kpane browser URL`) using a WebKit build of [KittyBrowser](https://github.com/graiz/KittyBrowser)
+- [ ] Plugin manifests for each agent's plugin directory
+- [ ] Demo GIF
+
+## Contributing
+
+Issues and pull requests are welcome.
 
 ```bash
-tests/run.sh                    # unit tests (fake kitten, throwaway HOME)
+tests/run.sh                    # unit tests: fake kitten, throwaway HOME
 docker compose run --rm test    # the same on Linux, plus shellcheck
-bash tests/live/test_stage.sh   # live tests: run from a kitty window; opens and closes tabs
+bash tests/live/test_stage.sh   # live tests, run from a kitty window
 ```
 
 ## Credits
 
-The window rules, status colours and the teammate tmux stand-in follow ideas from [cmux](https://github.com/manaflow-ai/cmux), a macOS terminal built for coding agents. No cmux code is used.
+The window rules, status colours and teammate stand-in follow ideas from [cmux](https://github.com/manaflow-ai/cmux). No cmux code is used. Built on [kitty](https://sw.kovidgoyal.net/kitty/) by Kovid Goyal.
 
 ## License
 
-MIT
+[MIT](LICENSE)
