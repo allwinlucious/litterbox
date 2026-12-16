@@ -52,7 +52,10 @@ replace_all() { # text from to
 rules() {
   local text
   text=$(replace_all "$(cat "$dir/rules.md")" '$KITTY_WINDOW_ID' "$KITTY_WINDOW_ID")
-  replace_all "$text" KPANE "$(printf '%q' "$dir/bin/kpane")"; echo
+  # Plain `kpane` when the one on PATH is ours (shorter, and no home path in the context).
+  local kpane; kpane=$(printf '%q' "$dir/bin/kpane")
+  [ "$(readlink -f "$(command -v kpane)" 2>/dev/null)" = "$(readlink -f "$dir/bin/kpane")" ] && kpane=kpane
+  replace_all "$text" KPANE "$kpane"; echo
   [ "$agent" = claude ] && printf '%s\n' "- Agent-team teammates open as split panes on their own (a tmux stand-in maps them to kitty windows). Don't arrange them by hand."
 }
 

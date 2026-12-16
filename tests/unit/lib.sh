@@ -16,7 +16,8 @@ echo "$*" >> "$KLOG"
 exit 0
 KEOF
 chmod +x "$T/bin/kitten"
-export LITTERBOX_SYNC=1 KLOG=$T/kitten.log KLS=$T/ls.json PATH="$T/bin:$PATH"
+# a fixed PATH, so a kpane installed on this machine doesn't change what tests see
+export LITTERBOX_SYNC=1 KLOG=$T/kitten.log KLS=$T/ls.json PATH="$T/bin:/usr/bin:/bin"
 # one OS window, one tab, window 7 (this agent) not focused
 fake_ls() { # agent_state of window 7
   printf '[{"id":1,"is_focused":false,"tabs":[{"id":1,"is_focused":true,"windows":[{"id":7,"is_focused":false,"user_vars":{%s}}]}]}]' \

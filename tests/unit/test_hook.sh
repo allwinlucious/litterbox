@@ -74,4 +74,9 @@ grep -q 'set-tab-title --match window_id:7' "$KLOG" && ok stage_title_window_mat
 in_kitty; fake_ls running
 echo '{}' | "$HOOK" cursor session-start >/dev/null
 ! grep -q 'set-user-vars --match id:7 agent_state$' "$KLOG" && ok session_start_keeps_running || bad session_start_keeps_running "$(cat "$KLOG")"
+# kpane on PATH (installed): rules say plain `kpane`, no home path
+ln -s "$ROOT/bin/kpane" "$T/bin/kpane"
+in_kitty; out=$(echo '{}' | "$HOOK" codex session-start)
+rm "$T/bin/kpane"
+echo "$out" | grep -q '^kpane run --hold' && ! echo "$out" | grep -qF "$ROOT" && ok rules_plain_kpane || bad rules_plain_kpane "$(echo "$out" | grep -m1 ' run ')"
 done_tests
