@@ -62,7 +62,7 @@ out_kitty
 in_kitty; export KSLOW=5 KITTY_AGENTS_SYNC=0
 start=$(date +%s); out=$(echo '{}' | "$HOOK" cursor running); took=$(( $(date +%s) - start ))
 unset KSLOW; export KITTY_AGENTS_SYNC=1
-[ "$out" = '{"continue":true}' ] && [ "$took" -le 1 ] && ok stalled_kitty_fast || bad stalled_kitty_fast "took ${took}s out=$out"
+[ "$out" = '{"continue":true}' ] && [ "$took" -le 2 ] && ok stalled_kitty_fast || bad stalled_kitty_fast "took ${took}s out=$out"
 # a checkout path with & or spaces shows up literally in the rules
 W="$T/a & b"; mkdir -p "$W"; cp -R "$ROOT/." "$W/"
 in_kitty; out=$(echo '{}' | "$W/hooks/kitty-agents-hook" codex session-start)
@@ -70,4 +70,8 @@ echo "$out" | grep -qF "$(printf '%q' "$W/bin/kpane") run" && ok rules_literal_p
 # stage marks rename this window's tab, matched by window id
 in_kitty; "$ROOT/bin/stage" plan >/dev/null
 grep -q 'set-tab-title --match window_id:7' "$KLOG" && ok stage_title_window_match || bad stage_title_window_match "$(cat "$KLOG")"
+# session start must not wipe a "running" set by a prompt that raced ahead of it
+in_kitty; fake_ls running
+echo '{}' | "$HOOK" cursor session-start >/dev/null
+! grep -q 'set-user-vars --match id:7 agent_state$' "$KLOG" && ok session_start_keeps_running || bad session_start_keeps_running "$(cat "$KLOG")"
 done_tests

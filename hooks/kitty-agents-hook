@@ -67,6 +67,10 @@ session_start() {
 }
 
 W=$KITTY_WINDOW_ID
+own_state() {
+  kitten @ ls --match "id:$W" 2>/dev/null |
+    jq -r --argjson w "$W" '.[].tabs[].windows[] | select(.id == $w) | .user_vars.agent_state // empty'
+}
 set_state() { # running | needs | failed | "" (clear)
   if [ -n "$1" ]; then kitten @ set-user-vars --match "id:$W" "agent_state=$1"
   else kitten @ set-user-vars --match "id:$W" agent_state; fi >/dev/null 2>&1
@@ -110,11 +114,16 @@ alert() { # title body
     "$id" "$b64t" "$id" "$b64b" >"$tty"
 }
 
-# The kitty calls run in the background so a slow kitty never holds up the
-# agent (KITTY_AGENTS_SYNC=1 runs them in the foreground, for tests).
+# The kitty calls get at most a second, so a slow kitty never holds up the
+# agent; normally they finish first, which keeps events in order.
+# (KITTY_AGENTS_SYNC=1 runs them in the foreground, for tests.)
 kitty_work() {
   case $event in
-    session-start | end | cancel)
+    session-start)
+      # Clear what a previous session left, but not "running": some agents
+      # fire session start without waiting, so a prompt can get there first.
+      [ "$(own_state)" = running ] || set_state "" ;;
+    end | cancel)
       set_state "" ;;
     running | busy)
       set_state running ;;
@@ -136,7 +145,11 @@ kitty_work() {
 if in_kitty; then
   case $event in needs | stop | failed) TTY=$(agent_tty) ;; esac   # before the hook's parent can go away
   if [ "${KITTY_AGENTS_SYNC:-0}" = 1 ]; then kitty_work
-  else kitty_work </dev/null >/dev/null 2>&1 & fi
+  else
+    kitty_work </dev/null >/dev/null 2>&1 &
+    pid=$! i=0
+    while [ $i -lt 10 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  fi
 fi
 if [ "$event" = session-start ]; then session_start; else reply "$event"; fi
 exit 0
