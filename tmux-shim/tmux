@@ -1,0 +1,777 @@
+#!/usr/bin/python3 -I
+"""tmux stand-in for kitty.
+
+Claude Code agent teams open teammates in split panes only under tmux or iTerm2.
+Like cmux's claude-teams shim, this answers the tmux commands Claude sends and
+does them with kitty windows instead: tmux pane %N is kitty window N, tmux
+window @N is kitty tab N, and the session is called "kitty".
+
+Teammates split off the lead's window into one column on its right, stacking
+downward with equal heights (cmux's main-vertical placement). Only windows this
+shim opened can be closed by kill-pane / kill-session.
+"""
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+from kittylib import KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text, state_dir  # noqa: E402
+
+VERSION = "tmux 3.4"
+SESSION = "kitty"
+TEAM_VAR = "tmux_team_of"     # set on windows this shim opened: value = lead window id
+SESSION_VAR = "tmux_session"  # set on tabs' windows opened by new-session / new-window
+STATE = state_dir()
+
+# ---------------------------------------------------------------- arguments
+
+
+def parse(args, value_flags="", bool_flags=""):
+    """tmux-style getopt: combined bool flags (-dP), attached values (-t%3)."""
+    vals, bools, pos = {}, set(), []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if pos or not a.startswith("-") or a == "-":
+            pos.append(a)
+        elif a == "--":
+            pos.extend(args[i + 1:])
+            break
+        else:
+            j = 1
+            while j < len(a):
+                ch = a[j]
+                if ch in value_flags:
+                    rest = a[j + 1:]
+                    if not rest:
+                        i += 1
+                        rest = args[i] if i < len(args) else ""
+                    vals.setdefault(ch, []).append(rest)
+                    break
+                bools.add(ch)  # unknown flags are accepted and ignored, as booleans
+                j += 1
+        i += 1
+    return vals, bools, pos
+
+
+def last(vals, ch, default=None):
+    return vals[ch][-1] if ch in vals else default
+
+
+def split_commands(argv):
+    """tmux accepts several commands separated by ';' arguments."""
+    cmds, cur = [], []
+    for a in argv:
+        if a in (";", "\\;"):          # separator argument
+            cmds.append(cur)
+            cur = []
+        elif a.endswith("\\;"):         # escaped: a literal ';'
+            cur.append(a[:-2] + ";")
+        elif a.endswith(";"):            # trailing ';' ends the command
+            cur.append(a[:-1])
+            cmds.append(cur)
+            cur = []
+        else:
+            cur.append(a)
+    if cur:
+        cmds.append(cur)
+    return [c for c in cmds if c]
+
+# ---------------------------------------------------------------- targets
+
+
+def default_pane():
+    pane = os.environ.get("TMUX_PANE", "")
+    if pane.startswith("%") and pane[1:].isdigit():
+        return int(pane[1:])
+    return own_window_id()
+
+
+def lead_window():
+    return default_pane()
+
+
+def active_window_of(tab):
+    for w in tab["windows"]:
+        if w.get("is_active"):
+            return w["id"]
+    return tab["windows"][0]["id"]
+
+
+def resolve_tab(target, L):
+    """Target like '', 'kitty:', '@3', '1', 'kitty:1' -> kitty tab dict."""
+    here = L.tab_of(default_pane())
+    t = target or ""
+    if t.startswith("%"):
+        return L.tab_of(resolve_pane(t, L))
+    if ":" in t:
+        sess, t = t.split(":", 1)
+        if sess and sess != SESSION:
+            owned = session_windows(sess, L)
+            if not owned:
+                raise KittyError("can't find session: %s" % sess)
+            here = L.tab_of(owned[0]["id"])
+    t = t.split(".", 1)[0]
+    if not t:
+        return here
+    if t.startswith("@") and t[1:].isdigit():
+        return L.tab(int(t[1:]))
+    if t.isdigit():
+        tabs = L.os_window_of(here["windows"][0]["id"])["tabs"]
+        if int(t) < len(tabs):
+            return tabs[int(t)]
+    for osw in L.os_windows:
+        for tab in osw["tabs"]:
+            if tab["title"] == t:
+                return tab
+    raise KittyError("can't find window: %s" % target)
+
+
+def resolve_pane(target, L):
+    """Target like '', '%5', '@2', 'kitty:0.1', '1.0', '.2' -> kitty window id."""
+    target = (target or "").lstrip("=")
+    if not target:
+        return default_pane()
+    if target.startswith("%"):
+        wid = target[1:]
+        if not wid.isdigit() or int(wid) not in L.windows:
+            raise KittyError("can't find pane: %s" % target)
+        return int(wid)
+    tab = resolve_tab(target, L)
+    rest = target.split(":", 1)[-1]
+    if "." in rest:
+        idx = rest.split(".", 1)[1]
+        if idx.isdigit() and int(idx) < len(tab["windows"]):
+            return tab["windows"][int(idx)]["id"]
+        raise KittyError("can't find pane: %s" % target)
+    return active_window_of(tab)
+
+
+def session_windows(name, L):
+    return [w for (w, _, _) in L.windows.values() if w.get("user_vars", {}).get(SESSION_VAR) == name]
+
+# ---------------------------------------------------------------- formats
+
+
+def chain(L, wid, side, size_key):
+    """Cells covered by neighbours on one side (walking the first neighbour)."""
+    total, seen = 0, {wid}
+    cur = wid
+    while True:
+        nb = L.window(cur).get("neighbors", {}).get(side) or []
+        nb = [n for n in nb if n in L.windows and n not in seen]
+        if not nb:
+            return total
+        cur = nb[0]
+        seen.add(cur)
+        total += L.window(cur)[size_key] + 1
+
+
+def context(wid, L):
+    w, tab, osw = L.windows[wid]
+    tabs = osw["tabs"]
+    left, top = chain(L, wid, "left", "columns"), chain(L, wid, "top", "lines")
+    fg = (w.get("foreground_processes") or [{}])[0].get("cmdline") or w.get("cmdline") or [""]
+    tab_active = bool(tab.get("is_active"))
+    ctx = {
+        "version": VERSION.split()[1], "pid": os.environ.get("KITTY_PID", ""),
+        "host": socket.gethostname(), "host_short": socket.gethostname().split(".")[0],
+        "socket_path": tmux_socket(), "client_tty": "", "client_name": "kitty",
+        "session_name": SESSION, "session_id": "$0", "session_attached": 1,
+        "session_windows": len(tabs), "session_path": w["cwd"],
+        "window_id": "@%d" % tab["id"], "window_index": tabs.index(tab),
+        "window_name": tab["title"], "window_active": int(tab_active),
+        "window_flags": "*" if tab_active else "", "window_panes": len(tab["windows"]),
+        "window_layout": tab["layout"], "window_zoomed_flag": int(tab["layout"] == "stack"),
+        "window_width": left + w["columns"] + chain(L, wid, "right", "columns"),
+        "window_height": top + w["lines"] + chain(L, wid, "bottom", "lines"),
+        "pane_id": "%%%d" % wid, "pane_index": tab["windows"].index(w),
+        "pane_title": w["title"], "pane_pid": w["pid"], "pane_tty": "",
+        "pane_current_path": w["cwd"], "pane_current_command": os.path.basename(fg[0]).lstrip("-"),
+        "pane_start_command": " ".join(w.get("cmdline") or []),
+        "pane_width": w["columns"], "pane_height": w["lines"],
+        "pane_left": left, "pane_top": top,
+        "pane_right": left + w["columns"] - 1, "pane_bottom": top + w["lines"] - 1,
+        "pane_active": int(bool(w.get("is_active"))), "pane_dead": 0, "pane_in_mode": 0,
+        "pane_at_left": int(left == 0), "pane_at_top": int(top == 0),
+    }
+    ctx.update({"pane_at_right": int(not w.get("neighbors", {}).get("right")),
+                "pane_at_bottom": int(not w.get("neighbors", {}).get("bottom"))})
+    return ctx
+
+
+SHORT = {"D": "pane_id", "P": "pane_index", "T": "pane_title", "S": "session_name",
+         "I": "window_index", "W": "window_name", "F": "window_flags", "H": "host",
+         "h": "host_short"}
+
+
+def render(fmt, ctx):
+    def val(name):
+        name = name.strip()
+        if name.startswith("?"):
+            body = name[1:]
+            cond, _, rest = body.partition(",")
+            yes, _, no = rest.partition(",")
+            v = str(ctx.get(cond, ""))
+            return render(yes if v not in ("", "0") else no, ctx)
+        if name.startswith("=") and ":" in name:     # #{=10:pane_title}
+            n, _, inner = name[1:].partition(":")
+            s = str(ctx.get(inner, ""))
+            return s[:int(n)] if n.lstrip("-").isdigit() and int(n) >= 0 else s[int(n):]
+        return str(ctx.get(name, ""))
+
+    out, i = [], 0
+    while i < len(fmt):
+        if fmt.startswith("#{", i):
+            depth, j = 1, i + 2
+            while j < len(fmt) and depth:
+                depth += {"{": 1, "}": -1}.get(fmt[j], 0)
+                j += 1
+            out.append(val(fmt[i + 2:j - 1]))
+            i = j
+        elif fmt.startswith("##", i):
+            out.append("#")
+            i += 2
+        elif fmt[i] == "#" and i + 1 < len(fmt) and fmt[i + 1] in SHORT:
+            out.append(str(ctx.get(SHORT[fmt[i + 1]], "")))
+            i += 2
+        else:
+            out.append(fmt[i])
+            i += 1
+    return "".join(out)
+
+
+def tmux_socket():
+    return os.environ.get("TMUX", "").split(",")[0] or "/tmp/kitty-tmux-shim"
+
+# ---------------------------------------------------------------- keys
+
+KEYS = {
+    "enter": "\r", "c-m": "\r", "kpenter": "\r", "tab": "\t", "c-i": "\t", "btab": "\x1b[Z",
+    "space": " ", "bspace": "\x7f", "escape": "\x1b", "esc": "\x1b",
+    "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
+    "home": "\x1b[H", "end": "\x1b[F", "ic": "\x1b[2~", "dc": "\x1b[3~",
+    "ppage": "\x1b[5~", "pageup": "\x1b[5~", "pgup": "\x1b[5~",
+    "npage": "\x1b[6~", "pagedown": "\x1b[6~", "pgdn": "\x1b[6~",
+}
+for _n in range(1, 13):
+    KEYS["f%d" % _n] = ["\x1bOP", "\x1bOQ", "\x1bOR", "\x1bOS", "\x1b[15~", "\x1b[17~", "\x1b[18~",
+                        "\x1b[19~", "\x1b[20~", "\x1b[21~", "\x1b[23~", "\x1b[24~"][_n - 1]
+
+
+def key_text(token):
+    low = token.lower()
+    if low in KEYS:
+        return KEYS[low]
+    m = re.fullmatch(r"(?:c-|\^)(.)", token, re.I)
+    if m:
+        ch = m.group(1).lower()
+        if ch == "?":
+            return "\x7f"
+        if "a" <= ch <= "z" or ch in "[\\]^_@ ":
+            return chr(ord(ch.upper()) & 0x1f) if ch != " " else "\x00"
+    m = re.fullmatch(r"m-(.+)", token, re.I)
+    if m:
+        inner = key_text(m.group(1))
+        return "\x1b" + (inner if inner is not None else m.group(1))
+    return None
+
+# ---------------------------------------------------------------- state
+
+
+def state_path(name):
+    os.makedirs(STATE, exist_ok=True)
+    return os.path.join(STATE, name)
+
+
+def buffer_file(name):
+    return state_path("buffer-%s" % re.sub(r"[^\w.-]", "_", name or "default"))
+
+# ---------------------------------------------------------------- commands
+
+
+def team_column(L, lead):
+    """Teammate windows of this lead, top to bottom (creation order)."""
+    tab = L.tab_of(lead)
+    return [w["id"] for w in tab["windows"] if w.get("user_vars", {}).get(TEAM_VAR) == str(lead)]
+
+
+RUNNER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "pane-runner")
+FIFO_VAR = "tmux_fifo"
+
+
+def runner_cmd(command):
+    """Command line for a new pane: pane-runner owns it so respawn-pane works like tmux."""
+    fifo = state_path("pane-%d-%d.fifo" % (os.getpid(), int(time.time() * 1000)))
+    return fifo, [RUNNER, fifo] + ([command] if command else [])
+
+
+def start_in(wid, command, cwd=None):
+    text = command
+    if cwd:
+        text = "cd %s && %s" % (shquote(cwd), command)
+    send_text(wid, text + "\r")
+
+
+def shquote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def cmd_split_window(args):
+    vals, bools, pos = parse(args, "cetlpFsSz", "bdfhvIPZ")
+    L = Layout()
+    target = resolve_pane(last(vals, "t"), L)
+    lead = lead_window()
+    location = "vsplit" if "h" in bools else "hsplit"
+    column = team_column(L, lead) if lead in L.windows else []
+    cwd = last(vals, "c") or L.window(target)["cwd"]
+    if target == lead and column:
+        target, location = column[-1], "hsplit"   # stack in the teammate column
+    bias = None
+    size = last(vals, "l") or (last(vals, "p") and last(vals, "p") + "%")
+    if size:
+        if size.endswith("%"):
+            bias = size[:-1]
+        elif size.isdigit():
+            tw = L.window(target)
+            total = tw["columns"] if location == "vsplit" else tw["lines"]
+            bias = max(10, min(90, int(int(size) * 100 / max(total, 1))))
+    fifo, cmd = runner_cmd(" ".join(pos))
+    new = launch(next_to=target, location=location, cwd=cwd,
+                 keep_focus=True, env=vals.get("e", []), bias=bias,
+                 user_vars=["%s=%s" % (TEAM_VAR, lead), "%s=%s" % (FIFO_VAR, fifo)], cmd=cmd)
+    if "d" not in bools:
+        kitten("focus-window", "--match", "id:%d" % new, check=False)
+    if target != lead or column:
+        equalize_column(team_column(Layout(), lead))
+    if "P" in bools:
+        print(render(last(vals, "F") or "#{session_name}:#{window_index}.#{pane_index}",
+                     context(new, Layout())))
+
+
+def cmd_new_window(args, session=None):
+    vals, bools, pos = parse(args, "cenFtsxy", "adkPS")
+    L = Layout()
+    name = last(vals, "n") or session
+    here = default_pane() if default_pane() in L.windows else None
+    sess = session or ((last(vals, "t") or "").split(":")[0] or None)
+    uvars = ["%s=%s" % (TEAM_VAR, lead_window())]
+    if sess and sess != SESSION:
+        uvars.append("%s=%s" % (SESSION_VAR, sess))
+    fifo, cmd = runner_cmd(" ".join(pos))
+    new = launch(kind="tab", tab_match=here and "window_id:%d" % here, cwd=last(vals, "c") or os.getcwd(), keep_focus=True,
+                 tab_title=name, env=vals.get("e", []), user_vars=uvars + ["%s=%s" % (FIFO_VAR, fifo)], cmd=cmd)
+    if "d" not in bools and session is None:
+        kitten("focus-window", "--match", "id:%d" % new, check=False)
+    if "P" in bools:
+        print(render(last(vals, "F") or ("#{session_name}:" if session else "#{session_name}:#{window_index}"),
+                     context(new, Layout())))
+
+
+def cmd_new_session(args):
+    vals, bools, pos = parse(args, "cenFsxytX", "AdDEPX")
+    name = last(vals, "s") or SESSION
+    L = Layout()
+    if "A" in bools and (name == SESSION or session_windows(name, L)):
+        return
+    rest = []
+    for flag in ("c", "e"):
+        for v in vals.get(flag, []):
+            rest += ["-" + flag, v]
+    if "F" in vals:
+        rest += ["-F", last(vals, "F")]
+    rest += ["-d"] + (["-P"] if "P" in bools else []) + ["-n", last(vals, "n") or name] + pos
+    cmd_new_window(rest, session=name)
+
+
+def cmd_send_keys(args):
+    vals, bools, pos = parse(args, "tN", "lHKMRX")
+    if "X" in bools:
+        return  # copy-mode commands: nothing to do in kitty
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    if "H" in bools:
+        data = bytes(int(h, 16) for h in pos)
+    elif "l" in bools:
+        data = "".join(pos)
+    else:
+        data = "".join(k if k is not None else tok for tok, k in ((t, key_text(t)) for t in pos))
+    for _ in range(int(last(vals, "N", "1") or 1)):
+        if data:
+            send_text(wid, data)
+
+
+def cmd_capture_pane(args):
+    vals, bools, pos = parse(args, "bESt", "aCeJNpPqT")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    start = last(vals, "S")
+    extent = "all" if start and start.startswith("-") else "screen"
+    text = kitten("get-text", "--match", "id:%d" % wid, "--extent", extent,
+                  *(["--ansi"] if "e" in bools else []))
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if extent == "all" and start != "-" and start.lstrip("-").isdigit():
+        keep = L.window(wid)["lines"] + abs(int(start))
+        lines = lines[-keep:]
+    end = last(vals, "E")
+    if end and end.isdigit() and int(end) >= 0 and extent == "screen":
+        lines = lines[:int(end) + 1]
+    out = "\n".join(lines) + "\n"
+    if "p" in bools:
+        sys.stdout.write(out)
+    else:
+        with open(buffer_file(last(vals, "b")), "w") as f:
+            f.write(out)
+
+
+def cmd_display_message(args):
+    vals, bools, pos = parse(args, "cdFt", "aIlNpv")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    fmt = " ".join(pos) if pos else (last(vals, "F") or "")
+    out = render(fmt, context(wid, L))
+    if "p" in bools:
+        print(out)
+
+
+def cmd_list_panes(args):
+    vals, bools, pos = parse(args, "Ft", "as")
+    L = Layout()
+    fmt = last(vals, "F") or "#{pane_index}: [#{pane_width}x#{pane_height}] #{pane_id}#{?pane_active, (active),}"
+    if "a" in bools or "s" in bools:
+        tabs = [t for osw in L.os_windows for t in osw["tabs"]] if "a" in bools else \
+            L.os_window_of(default_pane())["tabs"]
+    else:
+        tabs = [resolve_tab(last(vals, "t"), L)]
+    for tab in tabs:
+        for w in tab["windows"]:
+            print(render(fmt, context(w["id"], L)))
+
+
+def cmd_list_windows(args):
+    vals, bools, pos = parse(args, "Ft", "a")
+    L = Layout()
+    fmt = last(vals, "F") or "#{window_index}: #{window_name}#{window_flags} (#{window_panes} panes)"
+    for tab in L.os_window_of(default_pane())["tabs"]:
+        print(render(fmt, context(active_window_of(tab), L)))
+
+
+def cmd_list_sessions(args):
+    vals, _, _ = parse(args, "Ff", "")
+    L = Layout()
+    print(render(last(vals, "F") or "#{session_name}: #{session_windows} windows (attached)",
+                 context(default_pane(), L)))
+
+
+def cmd_kill_pane(args):
+    vals, bools, pos = parse(args, "t", "a")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    lead = lead_window()
+    victims = [wid]
+    if "a" in bools:   # "all except target": only windows this shim opened
+        victims = [w for w in team_column(L, lead) if w != wid]
+    for v in victims:
+        if v == lead or L.window(v).get("user_vars", {}).get(TEAM_VAR) is None:
+            raise KittyError("refusing to close kitty window %d: it was not opened by tmux (kitty shim)" % v)
+        kitten("close-window", "--match", "id:%d" % v)
+    equalize_column(team_column(Layout(), lead))
+
+
+def cmd_kill_session(args):
+    vals, bools, pos = parse(args, "t", "aC")
+    name = (last(vals, "t") or SESSION).split(":")[0]
+    L = Layout()
+    owned = session_windows(name, L)
+    if not owned:
+        raise KittyError("refusing to close session %s: only sessions made by new-session can be killed" % name)
+    for w in owned:
+        kitten("close-window", "--match", "id:%d" % w["id"], check=False)
+
+
+def cmd_kill_window(args):
+    vals, _, _ = parse(args, "t", "a")
+    L = Layout()
+    tab = resolve_tab(last(vals, "t"), L)
+    if not all(w.get("user_vars", {}).get(TEAM_VAR) for w in tab["windows"]):
+        raise KittyError("refusing to close a kitty tab that tmux (kitty shim) did not open")
+    for w in tab["windows"]:
+        kitten("close-window", "--match", "id:%d" % w["id"], check=False)
+
+
+def cmd_select_pane(args):
+    vals, bools, pos = parse(args, "tPT", "DdeglLMmRUZ")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    if "T" in vals:
+        kitten("set-window-title", "--match", "id:%d" % wid, last(vals, "T"))
+    if "P" in vals or "T" in vals or bools & set("dDeglLMmRUZ"):
+        return  # styles, titles, input toggles and directional moves don't move focus here
+    kitten("focus-window", "--match", "id:%d" % wid, check=False)
+
+
+def cmd_respawn_pane(args):
+    vals, bools, pos = parse(args, "cet", "k")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    command = " ".join(pos) or os.environ.get("SHELL", "/bin/sh") + " -l"
+    if last(vals, "c"):
+        command = "cd %s && %s" % (shquote(last(vals, "c")), command)
+    fifo = L.window(wid).get("user_vars", {}).get(FIFO_VAR)
+    if fifo and os.path.exists(fifo):
+        with open(fifo, "w") as f:      # pane-runner swaps the command, like tmux
+            f.write(command + "\n")
+        return
+    kitten("signal-child", "--match", "id:%d" % wid, "SIGTERM", check=False)
+    time.sleep(0.3)
+    start_in(wid, command)
+
+
+def cmd_resize_pane(args):
+    vals, bools, pos = parse(args, "txy", "DLMRTUZ")
+    L = Layout()
+    wid = resolve_pane(last(vals, "t"), L)
+    w = L.window(wid)
+    if "Z" in bools:
+        kitten("action", "--match", "id:%d" % wid, "toggle_layout", "stack", check=False)
+        return
+    for axis, flag, key, total_key in (("horizontal", "x", "columns", "window_width"),
+                                       ("vertical", "y", "lines", "window_height")):
+        if flag in vals:
+            v = last(vals, flag)
+            want = int(int(v[:-1]) * context(wid, L)[total_key] / 100) if v.endswith("%") else int(v)
+            if want != w[key]:
+                kitten("resize-window", "--match", "id:%d" % wid, "--axis", axis,
+                       "--increment", want - w[key], check=False)
+    step = int(pos[0]) if pos and pos[0].isdigit() else 1
+    for flag, axis, sign in (("L", "horizontal", -1), ("R", "horizontal", 1),
+                             ("U", "vertical", -1), ("D", "vertical", 1)):
+        if flag in bools:
+            kitten("resize-window", "--match", "id:%d" % wid, "--axis", axis,
+                   "--increment", sign * step, check=False)
+
+
+def cmd_select_layout(args):
+    vals, _, pos = parse(args, "t", "EnopP")
+    equalize_column(team_column(Layout(), lead_window()))
+
+
+def cmd_show_options(args):
+    vals, bools, pos = parse(args, "t", "AgHpqsvw")
+    known = {"default-shell": os.environ.get("SHELL", "/bin/zsh"), "extended-keys": "on",
+             "prefix": "C-b", "base-index": "0", "pane-base-index": "0", "escape-time": "0",
+             "default-terminal": "tmux-256color", "allow-passthrough": "on", "mouse": "on",
+             "remain-on-exit": "off", "focus-events": "on", "set-clipboard": "on"}
+    names = pos or list(known)
+    for name in names:
+        if name not in known:
+            if "q" in bools:
+                continue
+            die("invalid option: %s" % name)
+        print(known[name] if "v" in bools else "%s %s" % (name, known[name]))
+
+
+def cmd_has_session(args):
+    vals, _, _ = parse(args, "t", "")
+    name = (last(vals, "t") or SESSION).split(":")[0].lstrip("=")
+    if name != SESSION and not session_windows(name, Layout()):
+        die("can't find session: %s" % name)
+
+
+def cmd_rename_window(args):
+    vals, _, pos = parse(args, "t", "")
+    tab = resolve_tab(last(vals, "t"), Layout())
+    kitten("set-tab-title", "--match", "id:%d" % tab["id"], " ".join(pos))
+
+
+def cmd_break_pane(args):
+    vals, bools, pos = parse(args, "nsFt", "abdP")
+    L = Layout()
+    wid = resolve_pane(last(vals, "s"), L)
+    kitten("detach-window", "--match", "id:%d" % wid, "--target-tab", "new",
+           *(["--tab-title", last(vals, "n")] if "n" in vals else []))
+    if "P" in bools:
+        print(render(last(vals, "F") or "#{session_name}:#{window_index}.#{pane_index}",
+                     context(wid, Layout())))
+
+
+def cmd_join_pane(args):
+    vals, bools, pos = parse(args, "lpst", "bdfhv")
+    L = Layout()
+    src = resolve_pane(last(vals, "s"), L)
+    dst = resolve_pane(last(vals, "t"), L)
+    kitten("detach-window", "--match", "id:%d" % src, "--target-tab", "id:%d" % L.tab_of(dst)["id"],
+           "--location", "vsplit" if "h" in bools else "hsplit")
+
+
+def cmd_wait_for(args):
+    vals, bools, pos = parse(args, "", "LSU")
+    if not pos:
+        die("usage: wait-for [-L|-S|-U] channel")
+    flag = state_path("wait-%s" % re.sub(r"[^\w.-]", "_", pos[0]))
+    if "S" in bools or "U" in bools:
+        open(flag, "w").close()
+        return
+    if "L" in bools:
+        return
+    while not os.path.exists(flag):
+        time.sleep(0.1)
+    os.unlink(flag)
+
+
+def cmd_buffers(name, args):
+    vals, bools, pos = parse(args, "bt", "dprs")
+    path = buffer_file(last(vals, "b"))
+    if name in ("set-buffer", "setb"):
+        with open(path, "w") as f:
+            f.write(" ".join(pos))
+    elif name in ("load-buffer", "loadb"):
+        src = sys.stdin.read() if pos and pos[0] == "-" else open(os.path.expanduser(pos[0])).read()
+        with open(path, "w") as f:
+            f.write(src)
+    elif name in ("show-buffer", "showb", "save-buffer", "saveb"):
+        data = open(path).read() if os.path.exists(path) else ""
+        if name.startswith("save") and pos and pos[0] != "-":
+            with open(os.path.expanduser(pos[0]), "w") as f:
+                f.write(data)
+        else:
+            sys.stdout.write(data)
+    elif name in ("paste-buffer", "pasteb"):
+        if os.path.exists(path):
+            wid = resolve_pane(last(vals, "t"), Layout())
+            send_text(wid, open(path).read())
+            if "d" in bools:
+                os.unlink(path)
+    elif name in ("delete-buffer", "deleteb"):
+        if os.path.exists(path):
+            os.unlink(path)
+    elif name in ("list-buffers", "lsb"):
+        for f in sorted(os.listdir(STATE)) if os.path.isdir(STATE) else []:
+            if f.startswith("buffer-"):
+                print("%s: %d bytes" % (f[7:], os.path.getsize(os.path.join(STATE, f))))
+
+
+def cmd_run_shell(args):
+    vals, bools, pos = parse(args, "ct", "bC")
+    if pos:
+        proc = subprocess.run(pos[0], shell=True, capture_output=True, text=True)
+        sys.stdout.write(proc.stdout)
+
+
+def cmd_if_shell(args):
+    vals, bools, pos = parse(args, "t", "bF")
+    if len(pos) < 2:
+        die("usage: if-shell shell-command command [command]")
+    ok = (pos[0] not in ("", "0")) if "F" in bools else subprocess.run(pos[0], shell=True).returncode == 0
+    chosen = pos[1] if ok else (pos[2] if len(pos) > 2 else None)
+    if chosen:
+        import shlex
+        run(shlex.split(chosen))
+
+
+def cmd_set_option(args):
+    vals, bools, pos = parse(args, "t", "agopqsuwFU")
+    if len(pos) >= 1 and pos[0] == "remain-on-exit":
+        L = Layout()
+        fifo = L.window(resolve_pane(last(vals, "t"), L)).get("user_vars", {}).get(FIFO_VAR)
+        if fifo:
+            marker = fifo + ".remain"
+            if len(pos) > 1 and pos[1] in ("on", "failed"):
+                open(marker, "w").close()
+            elif os.path.exists(marker):
+                os.unlink(marker)
+    # styles, borders, titles formats and other options have no kitty equivalent here
+
+
+NOOP = {"set-hook", "set-environment", "setenv",
+        "source-file", "source", "refresh-client", "refresh", "attach-session", "attach", "a",
+        "detach-client", "detach", "bind-key", "bind", "unbind-key", "unbind", "select-window",
+        "selectw", "switch-client", "switchc", "last-pane", "lastp", "last-window", "last",
+        "next-window", "next", "previous-window", "prev", "start-server", "start",
+        "show-environment", "showenv", "show-hooks", "server-access", "lock-server"}
+
+COMMANDS = {
+    ("set-option", "set", "set-window-option", "setw"): cmd_set_option,
+    ("split-window", "splitw"): cmd_split_window,
+    ("new-window", "neww"): cmd_new_window,
+    ("new-session", "new"): cmd_new_session,
+    ("send-keys", "send"): cmd_send_keys,
+    ("capture-pane", "capturep"): cmd_capture_pane,
+    ("display-message", "display"): cmd_display_message,
+    ("list-panes", "lsp"): cmd_list_panes,
+    ("list-windows", "lsw"): cmd_list_windows,
+    ("list-sessions", "ls"): cmd_list_sessions,
+    ("kill-pane", "killp"): cmd_kill_pane,
+    ("kill-session",): cmd_kill_session,
+    ("kill-window", "killw"): cmd_kill_window,
+    ("select-pane", "selectp"): cmd_select_pane,
+    ("respawn-pane", "respawnp"): cmd_respawn_pane,
+    ("resize-pane", "resizep"): cmd_resize_pane,
+    ("select-layout", "selectl"): cmd_select_layout,
+    ("show-options", "show", "show-window-options", "showw"): cmd_show_options,
+    ("has-session", "has"): cmd_has_session,
+    ("rename-window", "renamew"): cmd_rename_window,
+    ("break-pane", "breakp"): cmd_break_pane,
+    ("join-pane", "joinp", "move-pane", "movep"): cmd_join_pane,
+    ("wait-for", "wait"): cmd_wait_for,
+    ("run-shell", "run"): cmd_run_shell,
+    ("if-shell", "if"): cmd_if_shell,
+}
+BUFFER_CMDS = {"set-buffer", "setb", "load-buffer", "loadb", "show-buffer", "showb", "save-buffer",
+               "saveb", "paste-buffer", "pasteb", "delete-buffer", "deleteb", "list-buffers", "lsb"}
+
+
+def run(cmd):
+    name, args = cmd[0], cmd[1:]
+    if name in NOOP:
+        return
+    if name in BUFFER_CMDS:
+        return cmd_buffers(name, args)
+    for names, fn in COMMANDS.items():
+        if name in names:
+            return fn(args)
+    die("tmux (kitty shim): unsupported command: %s" % name)
+
+
+def log(argv):
+    """Keep the last ~500 calls in state/tmux.log, to see what callers really send."""
+    try:
+        path = state_path("tmux.log")
+        lines = open(path).read().splitlines()[-499:] if os.path.exists(path) else []
+        lines.append("%s %s" % (time.strftime("%H:%M:%S"), " ".join(repr(a) if " " in a else a for a in argv)))
+        with open(path, "w") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
+
+
+def main(argv):
+    log(argv)
+    # global options before the command
+    i = 0
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] == "-V":
+            print(VERSION)
+            return
+        if argv[i] in ("-L", "-S", "-f", "-c", "-T"):
+            i += 1
+        i += 1
+    cmds = split_commands(argv[i:]) or [["new-session"]]
+    if not os.environ.get("KITTY_LISTEN_ON"):
+        die("tmux (kitty shim): kitty remote control is off (KITTY_LISTEN_ON unset)")
+    for cmd in cmds:
+        run(cmd)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KittyError as e:
+        die(str(e))
+    except BrokenPipeError:
+        pass

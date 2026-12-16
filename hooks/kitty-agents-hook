@@ -1,0 +1,142 @@
+#!/bin/bash
+# kitty-agents hook for coding agents running in kitty.
+#   kitty-agents-hook AGENT EVENT      (hook JSON on stdin)
+# AGENT: claude | codex | cursor | agy | stage
+# EVENT: session-start | running | needs | stop | failed | end
+#
+# session-start loads rules.md into the agent's context. The other events set
+# this window's state (user var agent_state), colour the tab from every agent
+# in it (needs input > failed > running > none), and ring the bell plus a
+# desktop alert when the user isn't looking at this window.
+# Outside kitty (or with remote control off) it only prints what the agent
+# requires on stdout.
+agent=$1 event=$2
+dir=$(cd "$(dirname "$0")/.." && pwd)
+input=$(cat 2>/dev/null)
+field() { jq -r "$1 // empty" <<<"$input" 2>/dev/null; }
+in_kitty() { [ -n "$KITTY_WINDOW_ID" ] && [ -n "$KITTY_LISTEN_ON" ]; }
+
+case $agent in
+  claude) app="Claude Code" ;; codex) app=Codex ;; cursor) app=Cursor ;;
+  agy) app=Antigravity ;; *) app=${KITTY_AGENTS_APP:-$agent} ;;
+esac
+cwd=$(field '.cwd // .workspace_roots[0] // .workspacePaths[0]'); cwd=${cwd:-$PWD}
+project=$(basename "$cwd")
+
+# Some agents report a failure or a cancel through their stop event.
+if [ "$event" = stop ]; then
+  case $agent:$(field '.status // .terminationReason') in
+    cursor:error | agy:ERROR) event=failed ;;
+    cursor:aborted | agy:USER_CANCELED) event=cancel ;;
+  esac
+  # Antigravity also stops while background tasks still run: still busy.
+  [ "$agent" = agy ] && [ "$(jq -r '.fullyIdle' <<<"$input" 2>/dev/null)" = false ] && event=busy
+fi
+
+# What the agent expects on stdout, printed last (even outside kitty).
+reply() {
+  case $agent:$1 in
+    codex:stop | codex:failed | codex:cancel | cursor:stop | cursor:failed | cursor:cancel | agy:running) echo '{}' ;;
+    agy:stop | agy:failed | agy:cancel | agy:busy) echo '{"decision":"stop"}' ;;
+    cursor:running) echo '{"continue":true}' ;;
+  esac
+}
+
+# Literal replace-all (${var//pat/rep} treats & and quotes differently across bash versions).
+replace_all() { # text from to
+  local out='' rest=$1
+  while [[ $rest == *"$2"* ]]; do out+=${rest%%"$2"*}$3; rest=${rest#*"$2"}; done
+  printf '%s' "$out$rest"
+}
+
+rules() {
+  local text
+  text=$(replace_all "$(cat "$dir/rules.md")" '$KITTY_WINDOW_ID' "$KITTY_WINDOW_ID")
+  replace_all "$text" KPANE "$(printf '%q' "$dir/bin/kpane")"; echo
+  [ "$agent" = claude ] && printf '%s\n' "- Agent-team teammates open as split panes on their own (a tmux stand-in maps them to kitty windows). Don't arrange them by hand."
+}
+
+session_start() {
+  in_kitty || { case $agent in cursor | agy) echo '{}' ;; esac; return; }
+  local text; text=$(rules)
+  case $agent in
+    cursor) jq -n --arg t "$text" '{additional_context: $t}' ;;
+    agy)    jq -n --arg t "$text" '{injectSteps: [{systemMessage: {systemMessage: $t}}]}' ;;
+    *)      printf '%s\n' "$text" ;;
+  esac
+}
+
+W=$KITTY_WINDOW_ID
+set_state() { # running | needs | failed | "" (clear)
+  if [ -n "$1" ]; then kitten @ set-user-vars --match "id:$W" "agent_state=$1"
+  else kitten @ set-user-vars --match "id:$W" agent_state; fi >/dev/null 2>&1
+  local states bg fg='#1a1b26'
+  states=$(kitten @ ls --match-tab "window_id:$W" 2>/dev/null |
+    jq -r '[.[].tabs[].windows[].user_vars.agent_state // empty] | join(" ")')
+  case " $states " in
+    *" needs "*)   bg='#ff9e64' ;;
+    *" failed "*)  bg='#f7768e' ;;
+    *" running "*) bg='#7aa2f7' ;;
+    *)             bg=NONE fg=NONE ;;
+  esac
+  kitten @ set-tab-color --match "window_id:$W" \
+    active_bg="$bg" inactive_bg="$bg" active_fg="$fg" inactive_fg="$fg" >/dev/null 2>&1
+}
+
+# Hooks run without a terminal; write to the one the agent process is attached to.
+agent_tty() {
+  local pid=$PPID t
+  while [ "${pid:-1}" -gt 1 ]; do
+    t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+    [ -n "$t" ] && [ "$t" != "??" ] && [ "$t" != "?" ] && { echo "/dev/$t"; return; }
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+}
+
+window_focused() {
+  kitten @ ls --match "id:$W" 2>/dev/null |
+    jq -e '[.[] | select(.is_focused) | .tabs[] | select(.is_focused) | .windows[] | select(.is_focused)] | length > 0' >/dev/null
+}
+
+# Bell (window border + tab bell symbol) and a desktop alert (OSC 99), only
+# when this window is not the one the user is looking at.
+alert() { # title body
+  window_focused && return
+  local tty b64t b64b id="kitty-agents-$W"
+  tty=$TTY; [ -n "$tty" ] && [ -w "$tty" ] || return
+  b64t=$(printf '%s' "$1" | base64 | tr -d '\n')
+  b64b=$(printf '%s' "$2" | tr -d '\000-\010\013-\037' | base64 | tr -d '\n')
+  printf '\a\033]99;i=%s:d=0:e=1:o=unfocused:p=title;%s\033\\\033]99;i=%s:d=1:e=1:p=body;%s\033\\' \
+    "$id" "$b64t" "$id" "$b64b" >"$tty"
+}
+
+# The kitty calls run in the background so a slow kitty never holds up the
+# agent (KITTY_AGENTS_SYNC=1 runs them in the foreground, for tests).
+kitty_work() {
+  case $event in
+    session-start | end | cancel)
+      set_state "" ;;
+    running | busy)
+      set_state running ;;
+    needs)
+      # Claude's idle_prompt is the 60-second "still waiting" nag; the stop alert covered it.
+      [ "$(field .notification_type)" = idle_prompt ] && return
+      set_state needs
+      alert "$app · Needs input in $project" "$(field '.message // .tool_input.description // .tool_name')" ;;
+    stop)
+      set_state ""
+      msg=$(field .last_assistant_message | tr '\n' ' ' | cut -c1-200)
+      alert "$app · Completed in $project" "${msg:-Turn finished}" ;;
+    failed)
+      set_state failed
+      alert "$app · Failed in $project" "$(field '.error // .error_message // .message // .status')" ;;
+  esac
+}
+
+if in_kitty; then
+  case $event in needs | stop | failed) TTY=$(agent_tty) ;; esac   # before the hook's parent can go away
+  if [ "${KITTY_AGENTS_SYNC:-0}" = 1 ]; then kitty_work
+  else kitty_work </dev/null >/dev/null 2>&1 & fi
+fi
+if [ "$event" = session-start ]; then session_start; else reply "$event"; fi
+exit 0

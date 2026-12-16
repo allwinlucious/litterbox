@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs one workflow stage inside its kitty tab (started by `kpane tab`).
+#   stage-run RESULT LOG NAME [--close-on-success] -- CMD...
+# Logs the output to LOG, writes the exit code to RESULT, colours the tab
+# through status.sh, then closes the tab (passed + --close-on-success) or holds it.
+result=$1 log=$2 name=$3; shift 3
+close=0; [ "$1" = --close-on-success ] && { close=1; shift; }
+[ "$1" = -- ] && shift
+dir=$(cd "$(dirname "$0")/.." && pwd)
+export KITTY_AGENTS_APP="Stage $name"
+hook() { "$dir/hooks/kitty-agents-hook" stage "$@"; }
+
+hup=
+trap 'hup=1' HUP TERM            # tab closed or replaced: record nothing
+hook running </dev/null >/dev/null
+# sh gives 127 for a missing command; BSD and util-linux script differ
+if script --version 2>/dev/null | grep -q util-linux; then
+  SHELL=/bin/bash script -qe -c "$(printf '%q ' sh -c 'exec "$@"' sh "$@")" "$log"   # %q is bash quoting
+else
+  script -q "$log" sh -c 'exec "$@"' sh "$@"
+fi
+rc=$?
+[ -n "$hup" ] && exit 129
+printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"
+
+if [ "$rc" = 0 ]; then
+  hook end </dev/null >/dev/null
+  [ "$close" = 1 ] && exit 0
+  printf '\n[%s passed]\n' "$name"
+else
+  printf '{"cwd": "%s", "error": "%s failed (exit %s)"}' "$PWD" "$name" "$rc" | hook failed >/dev/null
+  printf '\n[%s failed: exit %s] close this tab when done\n' "$name" "$rc"
+fi
+trap - HUP TERM
+while :; do sleep 86400; done    # hold until the tab is closed

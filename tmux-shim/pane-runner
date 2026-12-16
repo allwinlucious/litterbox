@@ -1,0 +1,116 @@
+#!/usr/bin/python3 -I
+"""Runs a tmux pane's command inside a kitty window, the way tmux does.
+
+  pane-runner FIFO [COMMAND]
+
+Runs COMMAND (or a login shell) in the foreground of the window's terminal.
+The tmux shim's respawn-pane writes a new command to FIFO: the runner stops
+the current one and starts the new one on a clean screen, with no shell echo,
+like tmux's respawn-pane -k. When the command exits with nothing pending, the
+window closes, unless it failed and the shim set remain-on-exit (marker file
+FIFO.remain), when it stays to show the error.
+"""
+import os
+import signal
+import sys
+import threading
+import time
+
+fifo = sys.argv[1]
+pending = [" ".join(sys.argv[2:]) or None]
+lock = threading.Condition()
+child = [None]
+
+
+def listen():
+    while True:
+        with open(fifo) as f:              # blocks until a writer opens it
+            cmd = f.read().strip()
+        if not cmd:
+            continue
+        with lock:
+            pending[0] = cmd
+            pid = child[0]
+        if pid:
+            for sig, wait in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0)):
+                try:
+                    os.killpg(pid, sig)
+                except ProcessLookupError:
+                    break
+                deadline = time.time() + wait
+                while time.time() < deadline and child[0] == pid:
+                    time.sleep(0.05)
+
+
+def run(cmd):
+    tty = os.open("/dev/tty", os.O_RDWR)
+    pid = os.fork()
+    if pid == 0:
+        os.setpgid(0, 0)
+        os.tcsetpgrp(tty, os.getpgrp())    # the command owns the terminal, like a shell job
+        for s in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP, signal.SIGTTOU, signal.SIGTTIN):
+            signal.signal(s, signal.SIG_DFL)
+        shell = os.environ.get("SHELL", "/bin/sh")
+        if cmd:
+            os.execv("/bin/sh", ["sh", "-c", cmd])
+        os.execv(shell, ["-" + os.path.basename(shell)])
+    with lock:
+        child[0] = pid
+    _, status = os.waitpid(pid, 0)
+    with lock:
+        child[0] = None
+    os.tcsetpgrp(tty, os.getpgrp())        # take the terminal back
+    os.close(tty)
+    return os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else status >> 8
+
+
+def main():
+    for s in (signal.SIGTTOU, signal.SIGTTIN, signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):
+        signal.signal(s, signal.SIG_IGN)
+    # closing the window sends SIGHUP: stop the command and tidy up on the way out
+    def bye(signum, frame):
+        pid = child[0]
+        if pid:
+            try:
+                os.killpg(pid, signal.SIGHUP)
+            except ProcessLookupError:
+                pass
+        sys.exit(0)
+    for s in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(s, bye)
+    if not os.path.exists(fifo):
+        os.mkfifo(fifo, 0o600)
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        while True:
+            with lock:
+                cmd, pending[0] = pending[0], None
+            code = run(cmd)
+            with lock:
+                nxt = pending[0]
+            if nxt:
+                sys.stdout.write("\033[H\033[2J\033[3J")
+                sys.stdout.flush()
+                continue
+            if code != 0 and os.path.exists(fifo + ".remain"):
+                sys.stdout.write("\n[exited %d]\n" % code)
+                sys.stdout.flush()
+                while True:                # stay until respawned or closed
+                    time.sleep(0.2)
+                    with lock:
+                        if pending[0]:
+                            break
+                sys.stdout.write("\033[H\033[2J\033[3J")
+                sys.stdout.flush()
+                continue
+            return
+    finally:
+        for path in (fifo, fifo + ".remain"):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+if __name__ == "__main__":
+    main()

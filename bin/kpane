@@ -1,0 +1,228 @@
+#!/usr/bin/python3 -I
+"""kpane: open and drive helper windows beside the calling agent in kitty.
+
+Helpers live in one column to the right of the caller's window (cmux's
+"right-side helper pane"), stacking downward. Focus never moves. Only helpers
+the caller opened can be read, typed into or closed.
+
+  kpane run [--title T] [--hold] [--cwd DIR] -- CMD [ARGS...]
+  kpane shell [--title T]
+  kpane image FILE_OR_URL [...]          show images (kitten icat); reuses one viewer
+  kpane ls                               list your helpers
+  kpane read ID [--lines N]              last N lines of a helper (default 60)
+  kpane send ID TEXT [--enter]           type into one of your helpers
+  kpane close ID... | --all
+  kpane tab --stage NAME [--close-on-success] [--cwd DIR] -- CMD [ARGS...]
+                                         run a workflow stage in its own background tab
+  kpane wait ID [--timeout S]            exit with a stage's exit code (124 timeout,
+                                         125 closed without a result, 2 not your stage)
+
+Exits 3 when not inside kitty with remote control on.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+from kittylib import state_dir, KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text  # noqa: E402
+
+OWNER_VAR, ROLE_VAR = "helper_of", "kpane_role"
+STAGE_VAR, REPO_VAR = "kpane_stage", "kpane_repo"
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+STAGES = state_dir("stages")
+
+
+def stage_base(wid):
+    # Window ids restart at 1 with each kitty process; the pid keeps runs apart.
+    return os.path.join(STAGES, "%s-%s" % (os.environ.get("KITTY_PID", "0"), wid))
+
+
+def helpers(L, me):
+    tab = L.tab_of(me)
+    return [w for w in tab["windows"] if w.get("user_vars", {}).get(OWNER_VAR) == str(me)]
+
+
+def role_window(L, me, role):
+    for w in helpers(L, me):
+        if w.get("user_vars", {}).get(ROLE_VAR) == role:
+            return w["id"]
+    return None
+
+
+def open_helper(me, cmd, title=None, hold=False, cwd=None, role="run", replace=None):
+    L = Layout()
+    column = [w["id"] for w in helpers(L, me)]
+    if replace in column:                      # reopen in the same slot
+        wid = launch(next_to=replace, location="hsplit", cwd=cwd or os.getcwd(), title=title,
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+        kitten("close-window", "--match", "id:%d" % replace, check=False)
+    elif column:
+        wid = launch(next_to=column[-1], location="hsplit", cwd=cwd or os.getcwd(), title=title,
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+    else:
+        wid = launch(next_to=me, location="vsplit", cwd=cwd or os.getcwd(), title=title,
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+    equalize_column([w["id"] for w in helpers(Layout(), me)])
+    return wid
+
+
+def owned_windows(L, me):
+    """Everything this caller opened: helpers in its tab and stage tabs anywhere."""
+    return L.tagged(OWNER_VAR, me)
+
+
+def repo_of(cwd):
+    r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else cwd
+
+
+def open_stage(me, name, cmd, cwd, close_on_success):
+    repo = repo_of(cwd)
+    L = Layout()
+    for w in owned_windows(L, me):               # replace this stage's previous tab
+        v = w.get("user_vars", {})
+        if v.get(STAGE_VAR) == name and v.get(REPO_VAR) == repo:
+            kitten("close-window", "--match", "id:%d" % w["id"], check=False)
+    os.makedirs(STAGES, exist_ok=True)
+    for f in os.listdir(STAGES):                 # results and logs are kept a week
+        f = os.path.join(STAGES, f)
+        if time.time() - os.path.getmtime(f) > 7 * 86400:
+            os.remove(f)
+    osw = L.os_window_of(me)
+    active_before = next((t["id"] for t in osw["tabs"] if t.get("is_active")), None)
+    # The window id is only known inside the tab, so the result and log paths
+    # are built there from KITTY_WINDOW_ID.
+    runner = os.path.join(HERE, "bin", "stage-run")
+    wrapped = ["sh", "-c", 'd=$1 r=$2; shift 2; exec "$r" "$d/$KITTY_PID-$KITTY_WINDOW_ID.exit" "$d/$KITTY_PID-$KITTY_WINDOW_ID.log" "$@"',
+               "sh", STAGES, runner, name] + (["--close-on-success"] if close_on_success else []) + ["--"] + cmd
+    wid = launch(kind="tab", tab_match="window_id:%d" % me, cwd=cwd, title=name,
+                 tab_title="%s · %s" % (name, os.path.basename(repo.rstrip("/")) or repo),
+                 user_vars=["%s=%s" % (OWNER_VAR, me), "%s=stage" % ROLE_VAR,
+                            "%s=%s" % (STAGE_VAR, name), "%s=%s" % (REPO_VAR, repo)],
+                 copy_env=True, cmd=wrapped)
+    # --keep-focus keeps the user's tab in a focused OS window; in a background
+    # OS window kitty may still switch tabs. Switch back without focusing it.
+    if active_before is not None:
+        now = next((t["id"] for t in Layout().os_window_of(me)["tabs"] if t.get("is_active")), None)
+        if now != active_before:
+            kitten("action", "--match", "id:%d" % wid, "goto_tab", "-1", check=False)
+    with open(stage_base(wid) + ".owner", "w") as f:
+        f.write("%d\n" % me)
+    return wid
+
+
+def wait_stage(me, wid, timeout):
+    base = stage_base(wid)
+    try:
+        owner = open(base + ".owner").read().strip()
+    except OSError:
+        owner = None
+    if owner != str(me):
+        die("window %s is not one of your stage tabs" % wid, 2)
+    deadline = None if timeout is None else time.time() + timeout
+    while True:
+        try:
+            return int(open(base + ".exit").read().strip())
+        except (OSError, ValueError):
+            pass
+        if wid not in Layout().windows:
+            try:                                 # it may have finished just now
+                return int(open(base + ".exit").read().strip())
+            except (OSError, ValueError):
+                return 125
+        if deadline is not None and time.time() >= deadline:
+            return 124
+        time.sleep(0.5)
+
+
+def owned(L, me, wid):
+    if wid not in [w["id"] for w in owned_windows(L, me)]:
+        die("window %s is not one of your helpers (see: kpane ls)" % wid)
+    return wid
+
+
+def main():
+    p = argparse.ArgumentParser(prog="kpane", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--title")
+    r.add_argument("--hold", action="store_true")
+    r.add_argument("--cwd")
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    s = sub.add_parser("shell")
+    s.add_argument("--title")
+    i = sub.add_parser("image")
+    i.add_argument("files", nargs="+")
+    sub.add_parser("ls")
+    rd = sub.add_parser("read")
+    rd.add_argument("id", type=int)
+    rd.add_argument("--lines", type=int, default=60)
+    sd = sub.add_parser("send")
+    sd.add_argument("id", type=int)
+    sd.add_argument("text")
+    sd.add_argument("--enter", action="store_true")
+    c = sub.add_parser("close")
+    c.add_argument("ids", nargs="*", type=int)
+    c.add_argument("--all", action="store_true")
+    t = sub.add_parser("tab")
+    t.add_argument("--stage", required=True)
+    t.add_argument("--close-on-success", action="store_true")
+    t.add_argument("--cwd")
+    t.add_argument("command", nargs=argparse.REMAINDER)
+    wt = sub.add_parser("wait")
+    wt.add_argument("id", type=int)
+    wt.add_argument("--timeout", type=float)
+    a = p.parse_args()
+
+    if not os.environ.get("KITTY_LISTEN_ON") or not os.environ.get("KITTY_WINDOW_ID"):
+        die("kpane: not inside kitty with remote control on", 3)
+    me = own_window_id()
+
+    if a.cmd == "run":
+        cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+        if not cmd:
+            die("kpane run: give a command after --")
+        print(open_helper(me, cmd, a.title or " ".join(cmd)[:40], a.hold, a.cwd))
+    elif a.cmd == "shell":
+        print(open_helper(me, [], a.title or "shell", role="shell"))
+    elif a.cmd == "image":
+        files = [f if "://" in f else os.path.abspath(os.path.expanduser(f)) for f in a.files]
+        for f in files:
+            if "://" not in f and not os.path.exists(f):
+                die("kpane image: no such file: %s" % f)
+        old = role_window(Layout(), me, "viewer")
+        print(open_helper(me, ["kitten", "icat", "--align", "left", *files],
+                          "image: " + os.path.basename(files[0]), hold=True, role="viewer", replace=old))
+    elif a.cmd == "tab":
+        cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+        if not cmd:
+            die("kpane tab: give a command after --")
+        print(open_stage(me, a.stage, cmd, os.path.abspath(a.cwd or os.getcwd()), a.close_on_success))
+    elif a.cmd == "wait":
+        sys.exit(wait_stage(me, a.id, a.timeout))
+    elif a.cmd == "ls":
+        for w in owned_windows(Layout(), me):
+            fg = (w.get("foreground_processes") or [{}])[0].get("cmdline") or w.get("cmdline") or []
+            print("%d\t%s\t%s\t%s" % (w["id"], w["user_vars"].get(ROLE_VAR, "run"), w["title"], " ".join(fg)[:60]))
+    elif a.cmd == "read":
+        owned(Layout(), me, a.id)
+        text = kitten("get-text", "--match", "id:%d" % a.id, "--extent", "all").rstrip("\n")
+        print("\n".join(text.split("\n")[-a.lines:]))
+    elif a.cmd == "send":
+        owned(Layout(), me, a.id)
+        send_text(a.id, a.text + ("\r" if a.enter else ""))
+    elif a.cmd == "close":
+        L = Layout()
+        ids = [w["id"] for w in owned_windows(L, me)] if a.all else [owned(L, me, i) for i in a.ids]
+        for wid in ids:
+            kitten("close-window", "--match", "id:%d" % wid, check=False)
+        equalize_column([w["id"] for w in helpers(Layout(), me)])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KittyError as e:
+        die("kpane: %s" % e)

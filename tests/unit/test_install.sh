@@ -1,0 +1,123 @@
+#!/bin/bash
+# Unit tests for install.sh in a throwaway HOME with fake agent CLIs.
+. "$(dirname "$0")/lib.sh"
+INSTALL=$ROOT/install.sh
+setup_home() {
+  export HOME=$T/home XDG_CONFIG_HOME='' KITTY_CONFIG_DIRECTORY='' SHELL=/bin/zsh PATH="$T/bin:/usr/bin:/bin"
+  rm -rf "$HOME"; mkdir -p "$HOME/.claude" "$HOME/.config/kitty"
+  for a in claude codex cursor-agent agy; do printf '#!/bin/sh\n' > "$T/bin/$a"; chmod +x "$T/bin/$a"; done
+  printf '{\n  "env": {"X": "1"},\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other-stop"}]}]}\n}\n' > "$HOME/.claude/settings.json"
+  printf 'font_size 13\n' > "$HOME/.config/kitty/kitty.conf"
+  printf 'export FOO=1\n' > "$HOME/.zshrc"
+  cp "$HOME/.claude/settings.json" "$T/claude.orig"; cp "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig"; cp "$HOME/.zshrc" "$T/zshrc.orig"
+}
+cmd_for() { printf '%s %s %s' "$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$ROOT/hooks/kitty-agents-hook")" "$1" "$2"; }
+snapshot() { (cd "$HOME" && find . -type f ! -name '*.bak-kitty-agents-*' | sort | xargs cat) | shasum; }
+
+setup_home
+"$INSTALL" >"$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && ok install_exit_0 || bad install_exit_0 "rc=$rc $(cat "$T/out")"
+C=$HOME/.claude/settings.json
+jq -e --arg c "$(cmd_for claude session-start)" '[.hooks.SessionStart[].hooks[].command] | index($c) != null' "$C" >/dev/null &&
+  jq -e '.env.X == "1" and ([.hooks.Stop[].hooks[].command] | index("other-stop") != null)' "$C" >/dev/null &&
+  jq -e --arg c "$(cmd_for claude failed)" '[.hooks.StopFailure[].hooks[].command] | index($c) != null' "$C" >/dev/null &&
+  ok claude_merged || bad claude_merged "$(cat "$C")"
+jq -e --arg c "$(cmd_for codex needs)" '[.hooks.PermissionRequest[].hooks[].command] | index($c) != null' "$HOME/.codex/hooks.json" >/dev/null &&
+  ok codex_hooks || bad codex_hooks "$(cat "$HOME/.codex/hooks.json" 2>&1)"
+jq -e --arg c "$(cmd_for cursor running)" '.version == 1 and ([.hooks.beforeSubmitPrompt[].command] | index($c) != null)' "$HOME/.cursor/hooks.json" >/dev/null &&
+  ok cursor_hooks || bad cursor_hooks "$(cat "$HOME/.cursor/hooks.json" 2>&1)"
+jq -e --arg c "$(cmd_for agy running)" '.["kitty-agents"].PreInvocation[0].command == $c and (.["kitty-agents"] | has("SessionStart") and has("Stop"))' "$HOME/.gemini/config/hooks.json" >/dev/null &&
+  ok agy_hooks || bad agy_hooks "$(cat "$HOME/.gemini/config/hooks.json" 2>&1)"
+grep -qx 'allow_remote_control socket-only' "$HOME/.config/kitty/kitty.conf" && grep -q '^listen_on unix:.*kitty-{kitty_pid}$' "$HOME/.config/kitty/kitty.conf" &&
+  grep -qx 'font_size 13' "$HOME/.config/kitty/kitty.conf" && ok kitty_conf_block || bad kitty_conf_block "$(cat "$HOME/.config/kitty/kitty.conf")"
+[ "$(grep -c 'shell/init.sh' "$HOME/.zshrc")" = 1 ] && ok zshrc_line || bad zshrc_line "$(cat "$HOME/.zshrc")"
+[ "$(readlink "$HOME/.local/bin/kpane")" = "$ROOT/bin/kpane" ] && [ "$(readlink "$HOME/.local/bin/stage")" = "$ROOT/bin/stage" ] &&
+  ok bin_links || bad bin_links "$(ls -l "$HOME/.local/bin" 2>&1)"
+compgen -G "$HOME/.claude/settings.json.bak-kitty-agents-*" >/dev/null && ok backup_made || bad backup_made "$(ls "$HOME/.claude")"
+
+before=$(snapshot); "$INSTALL" >/dev/null 2>&1
+[ "$(snapshot)" = "$before" ] && ok idempotent || bad idempotent "second install changed files"
+
+"$INSTALL" --uninstall >"$T/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(jq -S . "$C")" = "$(jq -S . "$T/claude.orig")" ] && ok uninstall_claude || bad uninstall_claude "rc=$rc $(cat "$C")"
+[ ! -e "$HOME/.codex/hooks.json" ] && [ ! -e "$HOME/.cursor/hooks.json" ] && [ ! -e "$HOME/.gemini/config/hooks.json" ] &&
+  ok uninstall_removes_created || bad uninstall_removes_created "$(ls "$HOME/.codex" "$HOME/.cursor" "$HOME/.gemini/config" 2>&1)"
+cmp -s "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig" && cmp -s "$HOME/.zshrc" "$T/zshrc.orig" &&
+  ok uninstall_restores_text || bad uninstall_restores_text "$(cat "$HOME/.config/kitty/kitty.conf" "$HOME/.zshrc")"
+[ ! -e "$HOME/.local/bin/kpane" ] && [ ! -e "$HOME/.local/bin/stage" ] && ok uninstall_links || bad uninstall_links x
+
+# user already chose a different remote-control setup: leave kitty.conf alone
+setup_home; printf 'allow_remote_control yes\n' >> "$HOME/.config/kitty/kitty.conf"; cp "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig"
+"$INSTALL" >"$T/out" 2>&1
+cmp -s "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig" && grep -qi 'kitty.conf' "$T/out" && ok kitty_conflict_skipped ||
+  bad kitty_conflict_skipped "$(cat "$T/out")"
+
+# --dry-run writes nothing; --agents limits the agents
+setup_home; before=$(snapshot)
+"$INSTALL" --dry-run >/dev/null 2>&1
+[ "$(snapshot)" = "$before" ] && [ ! -e "$HOME/.local/bin/kpane" ] && ok dry_run || bad dry_run "files changed"
+"$INSTALL" --agents codex >/dev/null 2>&1
+[ -e "$HOME/.codex/hooks.json" ] && [ ! -e "$HOME/.cursor/hooks.json" ] && cmp -s "$C" "$T/claude.orig" &&
+  ok agents_flag || bad agents_flag "$(ls "$HOME/.cursor" 2>&1)"
+
+# an agent that isn't installed is skipped
+setup_home; rm "$T/bin/agy"
+"$INSTALL" >/dev/null 2>&1
+[ ! -e "$HOME/.gemini/config/hooks.json" ] && ok missing_agent_skipped || bad missing_agent_skipped x
+# --- review fixes ---------------------------------------------------------
+# unusual shapes and look-alike user hooks survive install + uninstall
+setup_home
+printf '{"hooks": {"Foo": {"not": "a list"}, "Bar": [], "Stop": [{"hooks": [{"type": "command", "command": "echo kitty-agents-hook is great"}]}]}}\n' > "$C"
+cp "$C" "$T/claude.orig"
+"$INSTALL" --agents claude >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+[ "$(jq -S . "$C")" = "$(jq -S . "$T/claude.orig")" ] && ok unusual_shapes_preserved || bad unusual_shapes_preserved "$(cat "$C")"
+
+# uninstall on a machine that never installed changes nothing
+setup_home; mkdir -p "$HOME/.codex" "$HOME/.cursor"; echo '{}' > "$HOME/.codex/hooks.json"; echo '{"version": 1}' > "$HOME/.cursor/hooks.json"
+"$INSTALL" --uninstall >/dev/null 2>&1
+[ -e "$HOME/.codex/hooks.json" ] && [ -e "$HOME/.cursor/hooks.json" ] && ok uninstall_keeps_foreign_files || bad uninstall_keeps_foreign_files x
+
+# blank lines around the user's text survive a round trip
+setup_home; printf '\n\nexport A=1\n\n' > "$HOME/.zshrc"; printf '\n# mine\n\n' > "$HOME/.config/kitty/kitty.conf"
+cp "$HOME/.zshrc" "$T/z"; cp "$HOME/.config/kitty/kitty.conf" "$T/k"
+"$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+cmp -s "$HOME/.zshrc" "$T/z" && cmp -s "$HOME/.config/kitty/kitty.conf" "$T/k" && ok blank_lines_roundtrip ||
+  bad blank_lines_roundtrip "$(od -c "$HOME/.zshrc" | head -3)"
+
+# a config that is a symlink (dotfile managers) stays a symlink
+setup_home; mkdir -p "$HOME/dotfiles"; mv "$C" "$HOME/dotfiles/settings.json"; ln -s "$HOME/dotfiles/settings.json" "$C"
+"$INSTALL" --agents claude >/dev/null 2>&1
+[ -L "$C" ] && jq -e '.hooks.SessionStart' "$HOME/dotfiles/settings.json" >/dev/null && ok symlinked_config || bad symlinked_config "$(ls -l "$C")"
+
+# a bad shape is reported, nothing crashes, the file is left alone
+setup_home; mkdir -p "$HOME/.codex"; echo '{"hooks": null}' > "$HOME/.codex/hooks.json"
+"$INSTALL" >"$T/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && ! grep -q Traceback "$T/out" && grep -qi codex "$T/out" && [ "$(cat "$HOME/.codex/hooks.json")" = '{"hooks": null}' ] &&
+  ok bad_shape_reported || bad bad_shape_reported "rc=$rc $(cat "$T/out")"
+
+# a checkout path with shell characters still works
+setup_home; W="$T/we ird \$x & y"; mkdir -p "$W"; cp -R "$ROOT/." "$W/"
+"$W/install.sh" --agents cursor,claude >/dev/null 2>&1
+cmd=$(jq -r '.hooks.beforeSubmitPrompt[0].command' "$HOME/.cursor/hooks.json")
+[ "$(echo '{}' | sh -c "$cmd")" = '{"continue":true}' ] && ok quoted_hook_command || bad quoted_hook_command "$cmd"
+( unset KITTY_AGENTS_DIR; . "$HOME/.zshrc" 2>/dev/null; [ "$(cd "$KITTY_AGENTS_DIR" && pwd -P)" = "$(cd "$W" && pwd -P)" ] ) && ok quoted_rc_line || bad quoted_rc_line "$(cat "$HOME/.zshrc")"
+
+# CODEX_HOME is respected; Codex SessionEnd stays within its 3 s limit
+setup_home; export CODEX_HOME=$T/codexhome
+"$INSTALL" --agents codex >/dev/null 2>&1
+jq -e '.hooks.SessionEnd[0].hooks[0].timeout <= 3' "$CODEX_HOME/hooks.json" >/dev/null && [ ! -e "$HOME/.codex/hooks.json" ] &&
+  ok codex_home || bad codex_home "$(ls "$CODEX_HOME" "$HOME/.codex" 2>&1)"
+unset CODEX_HOME
+
+# the socket goes in a per-user place, not shared /tmp
+setup_home; "$INSTALL" >/dev/null 2>&1
+grep -q '^listen_on unix:' "$HOME/.config/kitty/kitty.conf" && ! grep -q '^listen_on unix:/tmp/' "$HOME/.config/kitty/kitty.conf" &&
+  ok private_socket || bad private_socket "$(grep listen_on "$HOME/.config/kitty/kitty.conf")"
+
+# settings in an included file count; a non-splits layout gets a note
+setup_home; printf 'include extra.conf\nenabled_layouts tall\n' > "$HOME/.config/kitty/kitty.conf"; printf 'allow_remote_control yes\n' > "$HOME/.config/kitty/extra.conf"
+cp "$HOME/.config/kitty/kitty.conf" "$T/k"
+"$INSTALL" >"$T/out" 2>&1
+cmp -s "$HOME/.config/kitty/kitty.conf" "$T/k" && ok include_respected || bad include_respected "$(cat "$HOME/.config/kitty/kitty.conf")"
+grep -q 'splits' "$T/out" && ok layout_note || bad layout_note "$(cat "$T/out")"
+done_tests

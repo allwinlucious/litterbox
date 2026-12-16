@@ -1,0 +1,20 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install jq and shellcheck (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y jq shellcheck
+      - name: Unit tests
+        run: tests/run.sh
+      - name: Shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck -S warning install.sh bin/stage bin/stage-run hooks/kitty-agents-hook shell/init.sh tests/run.sh tests/unit/*.sh tests/live/*.sh
+      - name: Python syntax
+        run: python3 -m py_compile bin/kpane tmux-shim/tmux tmux-shim/pane-runner lib/*.py
