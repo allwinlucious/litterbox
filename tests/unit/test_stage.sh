@@ -104,6 +104,13 @@ printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n' "$T" > "$R/bin/kpane"; chmod 
 [ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel=a=x|panels|" ] && ok panels_closed_when_result_unsaved || bad panels_closed_when_result_unsaved "$(tr '\n' '|' < "$T/kpane.args")"
 : > "$T/kpane.args"; run_for 5 "$R/bin/stage-run" "$T/r6" "$T/log6" t --close-on-success -- true </dev/null >/dev/null 2>&1
 [ ! -s "$T/kpane.args" ] && ok no_panels_no_kpane_calls || bad no_panels_no_kpane_calls "$(cat "$T/kpane.args")"
+# Cancelled while its panels are still opening: the command never starts, the panels close.
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\ncase "$*" in *--panel*) sleep 1; echo opened >> "%s/kpane.args" ;; esac\n' "$T" "$T" > "$R/bin/kpane"
+: > "$T/kpane.args"; "$R/bin/stage-run" "$T/r8" "$T/log8" t --close-on-success --panel=a=x -- sh -c 'echo ran >> "$0"' "$T/kpane.args" </dev/null >/dev/null 2>&1 & p=$!
+sleep 0.3; kill -TERM "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; fi; wait "$p"; rc=$?; sleep 1.2
+[ "$rc" = 129 ] && ! grep -q ran "$T/kpane.args" && [ "$(tail -1 "$T/kpane.args")" = panels ] && ok term_during_setup_skips_command || bad term_during_setup_skips_command "rc=$rc $(tr '\n' '|' < "$T/kpane.args")"
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n' "$T" > "$R/bin/kpane"
 # kpane tab hands panels to the runner, and still prints the stage it started if kitty stops answering.
 in_kitty; export XDG_STATE_HOME=$T/state
 id=$("$ROOT/bin/kpane" tab --stage t --panel=-x=true --panel "b=c=d" -- true 2>"$T/err")
@@ -115,6 +122,13 @@ grep -q lsn "$B/kitten" || bad fake_kitten_patch "sed did not apply"
 printf '[{"id":1,"is_focused":true,"tabs":[{"id":1,"is_focused":true,"is_active":true,"windows":[{"id":7,"is_focused":false,"user_vars":{}}]}]}]' > "$T/ls-active.json"
 export T; rm -f "$T/lsn"; id=$(KLS=$T/ls-active.json PATH="$B:$PATH" "$ROOT/bin/kpane" tab --stage t2 --panel "a=sleep 9" -- true 2>"$T/err"); rc=$?
 [ "$rc" = 0 ] && [ "$id" = 9 ] && ok tab_id_survives_kitty_error || bad tab_id_survives_kitty_error "rc=$rc id=$id $(cat "$T/err")"
+# Panels close by owner and role in one call, without asking for the layout first; a replaced
+# stage's panels can't block the new launch.
+: > "$KLOG"; "$ROOT/bin/kpane" panels 2>"$T/err"; rc=$?
+[ "$rc" = 0 ] && grep -Fqx '@ close-window --ignore-no-match --match var:helper_of=^7$ and var:kpane_role=^panel$' "$KLOG" && ! grep -q '@ ls' "$KLOG" && ok panels_close_by_match || bad panels_close_by_match "rc=$rc $(cat "$KLOG" "$T/err")"
+printf '[{"id":1,"is_focused":true,"tabs":[{"id":1,"is_focused":true,"is_active":true,"windows":[{"id":7,"is_focused":false,"user_vars":{}}]},{"id":2,"is_focused":false,"windows":[{"id":8,"is_focused":false,"user_vars":{"helper_of":"7","kpane_role":"stage","kpane_stage":"t3","kpane_repo":"%s"}}]}]}]' "$PWD" > "$T/ls-old.json"
+: > "$KLOG"; rm -f "$T/lsn"; id=$(KLS=$T/ls-old.json PATH="$B:$PATH" "$ROOT/bin/kpane" tab --stage t3 --cwd "$PWD" -- true 2>"$T/err"); rc=$?
+[ "$rc" = 0 ] && [ "$id" = 9 ] && grep -q 'close-window --match id:8' "$KLOG" && ok replacement_launches_despite_kitty_error || bad replacement_launches_despite_kitty_error "rc=$rc id=$id $(cat "$KLOG" "$T/err")"
 out_kitty
 # stage: panel values are checked once, split at the first =, and passed as one argument.
 in_kitty; export XDG_STATE_HOME=$T/state

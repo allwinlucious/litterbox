@@ -4,8 +4,9 @@
 Like `script`, but the same on macOS and Linux, and CMD hears about every resize
 (macOS `script` never passes one on, and panels resize a stage's window).
 CMD starts as `sh -c 'exec "$@"'` would start it, so exit codes 126 and 127 and
-scripts without a #! line behave as in a shell. Stopped by HUP, INT or TERM, it puts
-this terminal back as it was, ends CMD and everything CMD started, and exits 128+signal.
+scripts without a #! line behave as in a shell, and CMD's terminal starts with this
+terminal's settings. Stopped by HUP, INT or TERM at any point, it puts this terminal
+back as it was, ends CMD's process group, and exits 128+signal.
 """
 import fcntl
 import os
@@ -84,7 +85,8 @@ def relay(fd, log):
 
 
 def end_group(pid):
-    """Ask CMD and its children to stop, then make sure they have."""
+    """Ask CMD's process group to stop, make sure it has, and reap CMD.
+    Processes that CMD moved to a group of their own are not followed."""
     for sig in (signal.SIGHUP, signal.SIGTERM):
         try:
             os.killpg(pid, sig)
@@ -99,16 +101,28 @@ def end_group(pid):
         os.killpg(pid, signal.SIGKILL)
     except OSError:
         pass
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
 
 
 def main():
     log, argv = open(sys.argv[1], "wb", buffering=0), sys.argv[2:]
+    stops = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+    def stop(signum, _):
+        raise Stop(signum)
+    for sig in stops:                # from before CMD can start until it has been reaped
+        signal.signal(sig, stop)
     gate, opened = os.pipe()
     pid, fd = pty.fork()
     if pid == 0:
         try:
+            for sig in stops:
+                signal.signal(sig, signal.SIG_DFL)
             os.close(opened)
-            os.read(gate, 1)         # wait until the terminal has its real size
+            os.read(gate, 1)         # wait until the terminal is set up
             os.close(gate)
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)   # Python ignores these; CMD must not inherit that
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
@@ -122,45 +136,54 @@ def main():
             fcntl.ioctl(fd, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
         except OSError:
             pass
-    signal.signal(signal.SIGWINCH, resize)
-    resize()
-    os.write(opened, b"go")
-    os.close(opened)
-
-    def stop(signum, _):
-        raise Stop(signum)
-    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, stop)
-
-    saved, flags = None, {}
-    stopped = None
+    saved, flags, stopped, status = None, {}, None, None
     try:
+        signal.signal(signal.SIGWINCH, resize)
+        resize()
         if os.isatty(0):
             saved = termios.tcgetattr(0)
-            tty.setraw(0)
-        nonblocking(fd)
-        flags = {f: fcntl.fcntl(f, fcntl.F_GETFL) for f in (0, 1)}   # both first: they may be one terminal
-        for f in (0, 1):
-            nonblocking(f)
-        relay(fd, log)
+            try:                     # CMD starts with this terminal's settings (erase key, echo...)
+                termios.tcsetattr(fd, termios.TCSANOW, saved)
+            except termios.error:
+                pass
+        os.write(opened, b"go")
+        os.close(opened)
+        try:
+            if saved:
+                tty.setraw(0)
+            nonblocking(fd)
+            flags = {f: fcntl.fcntl(f, fcntl.F_GETFL) for f in (0, 1)}   # both first: they may be one terminal
+            for f in (0, 1):
+                nonblocking(f)
+            relay(fd, log)
+        finally:
+            signal.pthread_sigmask(signal.SIG_BLOCK, stops)   # a stop now waits until this terminal is back
+            restore(saved, flags)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        _, status = os.waitpid(pid, 0)   # CMD may live on after closing its terminal; a stop still ends it
     except Stop as e:
         stopped = e.args[0]
-    finally:
-        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-            signal.signal(sig, signal.SIG_IGN)
-        for f, old in reversed(list(flags.items())):
-            fcntl.fcntl(f, fcntl.F_SETFL, old)
-        if saved:
-            termios.tcsetattr(0, termios.TCSAFLUSH, saved)
+    for sig in stops:
+        signal.signal(sig, signal.SIG_IGN)
     if stopped:
+        restore(saved, flags)
         end_group(pid)
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
         return 128 + stopped
-    _, status = os.waitpid(pid, 0)
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+
+
+def restore(saved, flags):
+    """Put this terminal back as it was. It may be gone already: that must not stop the rest."""
+    for f, old in reversed(list(flags.items())):
+        try:
+            fcntl.fcntl(f, fcntl.F_SETFL, old)
+        except OSError:
+            pass
+    if saved:
+        try:
+            termios.tcsetattr(0, termios.TCSAFLUSH, saved)
+        except (termios.error, OSError):
+            pass
 
 
 if __name__ == "__main__":

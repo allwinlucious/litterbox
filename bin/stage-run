@@ -18,13 +18,29 @@ dir=$(cd "$(dirname "$0")/.." && pwd)
 export LITTERBOX_APP="Stage $name"
 hook() { "$dir/hooks/litterbox-hook" stage "$@"; }
 
-close_panels() { [ ${#panels[@]} = 0 ] || "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; }
+close_panels() {
+  [ ${#panels[@]} = 0 ] && return
+  "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1 ||
+    { sleep 1; "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; } ||
+    echo "stage: could not close its panels; close them by hand" >&2
+}
 
-hup=
-trap 'hup=1; kill -TERM "$cmd" 2>/dev/null' HUP TERM   # tab closed or replaced: stop, record nothing
-[ ${#panels[@]} = 0 ] || "$dir/bin/kpane" panels "${panels[@]}" </dev/null >/dev/null 2>&1
+hup='' cmd=''
+trap 'hup=1; [ -z "$cmd" ] || kill -TERM "$cmd" 2>/dev/null' HUP TERM   # tab closed or replaced: stop, record nothing
+cancelled() { # a signal came before the command started: it never does
+  [ -n "$setup" ] && while kill -0 "$setup" 2>/dev/null; do wait "$setup"; done   # let the panels finish opening, then close them
+  close_panels; exit 129
+}
+setup=''
+if [ ${#panels[@]} != 0 ]; then   # in the background, so a signal is handled at once
+  "$dir/bin/kpane" panels "${panels[@]}" </dev/null >/dev/null 2>&1 & setup=$!
+  while kill -0 "$setup" 2>/dev/null && [ -z "$hup" ]; do wait "$setup"; done
+fi
+[ -n "$hup" ] && cancelled
 hook running </dev/null >/dev/null
-"$dir/lib/logged.py" "$log" "$@" <&0 & cmd=$!   # in the background, so a signal is handled at once
+[ -n "$hup" ] && cancelled
+"$dir/lib/logged.py" "$log" "$@" <&0 & cmd=$!
+[ -n "$hup" ] && kill -TERM "$cmd" 2>/dev/null   # a signal just before cmd was known
 wait "$cmd"; rc=$?
 while kill -0 "$cmd" 2>/dev/null; do wait "$cmd"; rc=$?; done
 [ -n "$hup" ] && { close_panels; exit 129; }

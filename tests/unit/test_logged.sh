@@ -7,10 +7,13 @@ import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, threadi
 lib, t = sys.argv[1:]
 logged = os.path.join(lib, "logged.py")
 
-def start(cmd, cols=160, delay_fork=False):
+def start(cmd, cols=160, delay_fork=False, erase=None):
     """Run logged.py CMD on a new terminal; return (process, master, slave)."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+    if erase:
+        attrs = termios.tcgetattr(slave); attrs[6][termios.VERASE] = erase
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
     argv = [sys.executable, logged, t + "/log", *cmd]
     if delay_fork:                 # the parent is slow after the fork: the command must still see the size
         argv = [sys.executable, "-c", (
@@ -31,17 +34,22 @@ def finish(p, master, timeout=10, feed=b"", after=b""):
             if select.select([], [master], [], 0.1)[1]:
                 view = view[os.write(master, view[:4096]):]
     w = threading.Thread(target=writer, daemon=True); w.start()
+    quiet = None                     # once it has exited: read on until nothing more comes
     while time.time() < end:
         if select.select([master], [], [], 0.1)[0]:
             try:
-                out += os.read(master, 65536)
+                out += os.read(master, 65536); quiet = None
+                continue
             except OSError:
-                pass
+                break                # Linux: the other side is gone and drained
         if p.poll() is not None:
-            break
+            quiet = quiet or time.time()
+            if time.time() - quiet > 0.5:
+                break
     code = p.poll()
     if code is None:
         p.kill(); p.wait()
+    end = 0; w.join()
     return code, out.decode("utf-8", "replace")
 
 def check(name, good, detail=""):
@@ -92,6 +100,38 @@ try:
 except OSError:
     gone = True
 check("term_ends_the_command_group", gone, "group %d still there" % group)
+
+def stubborn(name, closes_terminal, hang_up_first):
+    """CMD ignores HUP and TERM; stopping the relay must still end it and reap it."""
+    pidfile = os.path.join(t, name + ".pid")
+    shut = "exec 0<&- 1>&- 2>&-; " if closes_terminal else ""
+    p, m, s = start(["sh", "-c", "trap '' HUP TERM; echo $$ > %s; %ssleep 30" % (pidfile, shut)])
+    end = time.time() + 5
+    while not os.path.exists(pidfile) and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    if hang_up_first:
+        os.close(m); os.close(s); time.sleep(0.3)
+    p.send_signal(signal.SIGTERM)
+    try:
+        code = p.wait(5)
+    except subprocess.TimeoutExpired:
+        p.kill(); p.wait(); code = None
+    time.sleep(0.3)
+    group = int(open(pidfile).read()) if os.path.exists(pidfile) else 0
+    try:
+        os.killpg(group, 0); alive = True
+    except OSError:
+        alive = False
+    if alive:
+        os.killpg(group, signal.SIGKILL)
+    check(name, code == 128 + signal.SIGTERM and not alive, "code=%s command alive=%s" % (code, alive))
+stubborn("term_after_terminal_hung_up", False, True)
+stubborn("term_while_waiting_for_quiet_command", True, False)
+
+# 8. CMD's terminal starts with this terminal's settings, such as Ctrl-H for erase.
+code, out = finish(*start(["stty", "-a"], erase=b"\x08")[:2])
+check("terminal_settings_carried_over", "erase = ^H" in out, out[:300])
 PEOF
 )
 while read -r verdict name rest; do
