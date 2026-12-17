@@ -57,14 +57,14 @@ def open_helper(me, cmd, title=None, hold=False, cwd=None, role="run", replace=N
     team = [w["id"] for w in L.tab_of(me)["windows"] if w.get("user_vars", {}).get("tmux_team_of") == str(me)]
     if replace in column:                      # reopen in the same slot
         wid = launch(next_to=replace, location="hsplit", cwd=cwd or os.getcwd(), title=title,
-                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], copy_env=True, cmd=cmd)
         kitten("close-window", "--match", "id:%d" % replace, check=False)
     elif column or team:                       # stack under the helpers, or under the teammates
         wid = launch(next_to=(column or team)[-1], location="hsplit", cwd=cwd or os.getcwd(), title=title,
-                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], copy_env=True, cmd=cmd)
     else:
         wid = launch(next_to=me, location="vsplit", cwd=cwd or os.getcwd(), title=title,
-                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
+                     hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], copy_env=True, cmd=cmd)
     equalize_column([w["id"] for w in helpers(Layout(), me)])
     return wid
 
