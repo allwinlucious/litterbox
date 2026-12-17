@@ -26,4 +26,4 @@ KPANE close <id> | --all
 ```
 
 - Show the user images you make or find (screenshots, plots, diagrams) with `KPANE image`. `kitten icat` run from your own shell can't reach the screen.
-- Workflow stages: when a skill says `stage NAME -- CMD`, run exactly that. In kitty it opens the stage's own tab and returns the exit code and output tail. Don't open stage tabs yourself, and don't close a failed one unless asked.
+- Workflow stages: when a skill says `stage NAME -- CMD`, run exactly that. In kitty it opens the stage's own tab, with any `--panel`s beside it, and returns the exit code and output tail. Don't open stage tabs yourself, and don't close a failed one unless asked.

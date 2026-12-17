@@ -1,12 +1,13 @@
 #!/bin/bash
 # stage: run one step of a workflow. Neutral: works in any terminal.
-#   stage NAME [--keep] [--timeout S] -- CMD...   run a stage's command, exit with its code
-#   stage NAME                                    mark a stage the agent does itself
-#   stage --done                                  clear that mark
+#   stage NAME [--panel TITLE=CMD]... [--keep] [--timeout S] -- CMD...   run a stage's command, exit with its code
+#   stage NAME [--panel TITLE=CMD]...              mark a stage the agent does itself
+#   stage --done                                   clear that mark
 # In kitty (remote control on), a command runs in its own background tab titled
 # "NAME · <repo>": blue while running, red if it fails (the tab stays open),
 # closed when it passes (kept with --keep). The last 80 lines of its output are
-# printed here. Anywhere else the command runs inline.
+# printed here. Panels run beside the stage, in its tab, and close with it.
+# Anywhere else the command runs inline and panels are ignored.
 dir=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 usage() { sed -n '2,5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
@@ -18,29 +19,35 @@ repo_name() { basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; }
 
 [ $# -gt 0 ] || usage
 if [ "$1" = --done ]; then
-  in_kitty && kitten @ set-tab-title --match "window_id:$KITTY_WINDOW_ID" "" >/dev/null 2>&1
+  if in_kitty; then
+    kitten @ set-tab-title --match "window_id:$KITTY_WINDOW_ID" "" >/dev/null 2>&1
+    "$dir/bin/kpane" panels
+  fi
   exit 0
 fi
 name=$1; shift
-close=--close-on-success timeout=''
+close=--close-on-success timeout='' panels=()
 while [ $# -gt 0 ]; do
   case $1 in
     --keep) close=''; shift ;;
     --timeout) [ $# -ge 2 ] || usage; timeout=$2; shift 2 ;;
+    --panel) case $2 in ?*=?*) panels+=(--panel "$2"); shift 2 ;; *) usage ;; esac ;;
     --) shift; break ;;
     *) usage ;;
   esac
 done
 
 if [ $# -eq 0 ]; then                       # a stage the agent does itself
-  if in_kitty; then kitten @ set-tab-title --match "window_id:$KITTY_WINDOW_ID" "$name · $(repo_name)" >/dev/null 2>&1
+  if in_kitty; then
+    kitten @ set-tab-title --match "window_id:$KITTY_WINDOW_ID" "$name · $(repo_name)" >/dev/null 2>&1
+    "$dir/bin/kpane" panels "${panels[@]}"
   else echo "stage: $name"; fi
   exit 0
 fi
 
 in_kitty || exec "$@"                       # not in kitty: run inline
 
-id=$("$dir/bin/kpane" tab --stage "$name" ${close:+"$close"} -- "$@") || exit $?
+id=$("$dir/bin/kpane" tab --stage "$name" ${close:+"$close"} "${panels[@]}" -- "$@") || exit $?
 echo "stage $name: running in kitty tab (window $id)" >&2
 "$dir/bin/kpane" wait "$id" ${timeout:+--timeout "$timeout"}
 rc=$?

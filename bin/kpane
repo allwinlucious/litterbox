@@ -12,8 +12,9 @@ the caller opened can be read, typed into or closed.
   kpane read ID [--lines N]              last N lines of a helper (default 60)
   kpane send ID TEXT [--enter]           type into one of your helpers
   kpane close ID... | --all
-  kpane tab --stage NAME [--close-on-success] [--cwd DIR] -- CMD [ARGS...]
+  kpane tab --stage NAME [--close-on-success] [--cwd DIR] [--panel TITLE=CMD]... -- CMD [ARGS...]
                                          run a workflow stage in its own background tab
+  kpane panels [--panel TITLE=CMD]...    replace the panels beside you (none given: close them)
   kpane wait ID [--timeout S]            exit with a stage's exit code (124 timeout,
                                          125 closed without a result, 2 not your stage)
 
@@ -74,6 +75,22 @@ def owned_windows(L, me):
     return L.tagged(OWNER_VAR, me)
 
 
+def close_panels(owner):
+    for w in Layout().tagged(OWNER_VAR, owner):
+        if w.get("user_vars", {}).get(ROLE_VAR) == "panel":
+            kitten("close-window", "--match", "id:%d" % w["id"], check=False)
+
+
+def open_panels(owner, panels, cwd):
+    """Open panels beside a stage. They are extras: a failure is reported, never raised."""
+    for panel in panels:
+        title, _, cmd = panel.partition("=")
+        try:
+            open_helper(owner, ["sh", "-c", cmd], title, hold=True, cwd=cwd, role="panel")
+        except KittyError as e:
+            sys.stderr.write("kpane: no panel %s: %s\n" % (title, e))
+
+
 def repo_of(cwd):
     r = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else cwd
@@ -86,6 +103,7 @@ def open_stage(me, name, cmd, cwd, close_on_success):
         v = w.get("user_vars", {})
         if v.get(STAGE_VAR) == name and v.get(REPO_VAR) == repo:
             kitten("close-window", "--match", "id:%d" % w["id"], check=False)
+            close_panels(w["id"])
     os.makedirs(STAGES, exist_ok=True)
     for f in os.listdir(STAGES):                 # results and logs are kept a week
         f = os.path.join(STAGES, f)
@@ -176,7 +194,10 @@ def main():
     t.add_argument("--stage", required=True)
     t.add_argument("--close-on-success", action="store_true")
     t.add_argument("--cwd")
+    t.add_argument("--panel", action="append", default=[])
     t.add_argument("command", nargs=argparse.REMAINDER)
+    pn = sub.add_parser("panels")
+    pn.add_argument("--panel", action="append", default=[])
     wt = sub.add_parser("wait")
     wt.add_argument("id", type=int)
     wt.add_argument("--timeout", type=float)
@@ -205,7 +226,16 @@ def main():
         cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
         if not cmd:
             die("kpane tab: give a command after --")
-        print(open_stage(me, a.stage, cmd, os.path.abspath(a.cwd or os.getcwd()), a.close_on_success))
+        cwd = os.path.abspath(a.cwd or os.getcwd())
+        wid = open_stage(me, a.stage, cmd, cwd, a.close_on_success)
+        if a.panel:
+            open_panels(wid, a.panel, cwd)
+            if wid not in Layout().windows:      # the stage ended before its panels were up
+                close_panels(wid)
+        print(wid)
+    elif a.cmd == "panels":
+        close_panels(me)
+        open_panels(me, a.panel, os.getcwd())
     elif a.cmd == "wait":
         sys.exit(wait_stage(me, a.id, a.timeout))
     elif a.cmd == "ls":

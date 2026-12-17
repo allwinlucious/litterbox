@@ -134,6 +134,15 @@ stage --done                               # clear that title
 | Fails | Tab turns red and stays open | Its exit code |
 | Output | The last 80 lines and its exit code | As usual |
 
+**Panels.** `--panel "TITLE=COMMAND"` opens something to watch beside the stage, such as a log or a diff. Repeat it for more:
+
+```bash
+stage build --panel "log=tail -F build.log" --panel "changes=watch git diff --stat" -- make
+stage plan --panel "plan=tail -F plan.md"      # beside the agent; `stage --done` closes it
+```
+
+Panels open in the stage's own tab and close with it. They stay while a failed or `--keep` stage is open. A panel that can't start never changes the stage's exit code, and outside kitty panels are ignored.
+
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 
 **Tip:** list your stages in the skill's frontmatter, as in `metadata: {stages: "plan build review test docs lint push pr ci"}`.

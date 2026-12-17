@@ -10,6 +10,8 @@ dir=$(cd "$(dirname "$0")/.." && pwd)
 export LITTERBOX_APP="Stage $name"
 hook() { "$dir/hooks/litterbox-hook" stage "$@"; }
 
+close_panels() { "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; }
+
 hup=
 trap 'hup=1' HUP TERM            # tab closed or replaced: record nothing
 hook running </dev/null >/dev/null
@@ -20,7 +22,7 @@ else
   script -q "$log" sh -c 'exec "$@"' sh "$@"
 fi
 rc=$?
-[ -n "$hup" ] && exit 129
+[ -n "$hup" ] && { close_panels; exit 129; }
 if ! { printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"; }; then
   echo "stage: could not save the result to $result" >&2
   exit "$rc"                     # closing the tab tells the waiter (exit 125)
@@ -28,11 +30,11 @@ fi
 
 if [ "$rc" = 0 ]; then
   hook end </dev/null >/dev/null
-  [ "$close" = 1 ] && exit 0
+  [ "$close" = 1 ] && { close_panels; exit 0; }
   printf '\n[%s passed]\n' "$name"
 else
   printf '{"cwd": "%s", "error": "%s failed (exit %s)"}' "$PWD" "$name" "$rc" | hook failed >/dev/null
   printf '\n[%s failed: exit %s] close this tab when done\n' "$name" "$rc"
 fi
-trap - HUP TERM
+trap 'close_panels; exit' HUP TERM
 while :; do sleep 86400; done    # hold until the tab is closed

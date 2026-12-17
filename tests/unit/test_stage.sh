@@ -7,6 +7,12 @@ out=$("$ROOT/bin/stage" lint -- sh -c 'echo inline-out; exit 3'); rc=$?
 out=$("$ROOT/bin/stage" plan); [ "$out" = "stage: plan" ] && ok stage_mark_inline || bad stage_mark_inline "$out"
 "$ROOT/bin/stage" lint --timeout >/dev/null 2>&1 & p=$!; sleep 2
 if kill "$p" 2>/dev/null; then bad timeout_missing_value hung; else wait "$p"; [ $? = 2 ] && ok timeout_missing_value || bad timeout_missing_value x; fi
+out=$("$ROOT/bin/stage" lint --panel "a=sleep 9" --panel "b=x=y" --keep -- sh -c 'echo inline-out; exit 3'); rc=$?
+[ "$rc" = 3 ] && [ "$out" = inline-out ] && ok panel_ignored_outside_kitty || bad panel_ignored_outside_kitty "rc=$rc out=$out"
+out=$("$ROOT/bin/stage" plan --panel "a=sleep 9"); [ "$out" = "stage: plan" ] && ok panel_mark_inline || bad panel_mark_inline "$out"
+for p in foo =foo foo= ""; do
+  "$ROOT/bin/stage" lint --panel "$p" -- true >/dev/null 2>&1; [ $? = 2 ] && ok "panel_needs_title_$p" || bad "panel_needs_title_$p" x
+done
 
 run_runner() { # expected-code CMD... : runner writes the code and holds on failure
   local want=$1; shift
@@ -26,6 +32,10 @@ in_kitty; export XDG_STATE_HOME=$T/state; mkdir -p "$T/state/litterbox/stages"
 grep -qx 'tab --stage lint -- true' "$T/kpane.args" && ok stage_keep_flag || bad stage_keep_flag "$(cat "$T/kpane.args")"
 : > "$T/kpane.args"; "$F/bin/stage" lint -- true 2>/dev/null
 grep -qx 'tab --stage lint --close-on-success -- true' "$T/kpane.args" && ok stage_close_flag || bad stage_close_flag "$(cat "$T/kpane.args")"
+: > "$T/kpane.args"; "$F/bin/stage" lint --keep --panel "my log=tail -f a=b" -- true 2>/dev/null
+grep -qx 'tab --stage lint --panel my log=tail -f a=b -- true' "$T/kpane.args" && ok panel_command_may_contain_equals || bad panel_command_may_contain_equals "$(cat "$T/kpane.args")"
+: > "$T/kpane.args"; "$F/bin/stage" plan --panel "x=y"; "$F/bin/stage" --done
+[ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel x=y|panels|" ] && ok own_stage_panels || bad own_stage_panels "$(cat "$T/kpane.args")"
 echo 124 > "$T/state/litterbox/stages/1-5.exit"
 msg=$(WAITRC=124 "$F/bin/stage" lint -- timeout 1 sleep 5 2>&1 >/dev/null); rc=$?
 [ "$rc" = 124 ] && echo "$msg" | grep -q 'failed (exit 124)' && ok stage_real_124 || bad stage_real_124 "rc=$rc $msg"
