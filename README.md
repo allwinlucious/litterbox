@@ -17,7 +17,7 @@ Claude Code, Codex, Cursor CLI and Antigravity, without giving up your focus.
 </div>
 
 <p align="center">
-  <img src="assets/demo.gif" alt="Claude Code, Codex, Cursor and Antigravity in one kitty window: Claude opens a dev server, an API call and an image beside itself, runs the tests in a stage tab that turns red, and the other agents' tabs show done and needs-input." width="100%">
+  <img src="assets/demo.gif" alt="A Claude Code lead ships a C++ release in kitty: it asks one scoping question, spawns bench and docs teammates as split panes, opens lint, a live simulation and a benchmark plot beside itself, then runs build, test, a Cursor review and ship each in its own stage tab. The test tab turns red, the lead fixes the bug, reruns it and pushes the v0.4.0 tag." width="100%">
 </p>
 
 ---
