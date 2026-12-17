@@ -3,6 +3,7 @@
 #   litterbox-hook AGENT EVENT      (hook JSON on stdin)
 # AGENT: claude | codex | cursor | agy | stage
 # EVENT: session-start | running | needs | stop | failed | end
+# (for Cursor and Antigravity, "needs" also comes from lib/quiet-watch)
 #
 # session-start loads rules.md into the agent's context. The other events set
 # this window's state (user var agent_state), colour the tab from every agent
@@ -117,6 +118,28 @@ alert() { # title body
     "$id" "$b64t" "$id" "$b64b" >"$tty"
 }
 
+# Cursor and Antigravity have no hook event for "waiting for you": a watcher marks
+# their window when its screen stops changing (lib/quiet-watch; one per window).
+# Only for an agent on a terminal of its own: one run headless from a lead (a workflow)
+# shares the lead's window, and the lead's quiet screen means nothing about it.
+own_tty() { # the agent process's own terminal, or nothing
+  local pid=$PPID name t
+  case $agent in cursor) name='cursor-agent' ;; agy) name='agy' ;; *) return ;; esac
+  while [ "${pid:-1}" -gt 1 ]; do
+    if ps -o command= -p "$pid" 2>/dev/null | grep -qE "(^|/)$name( |$)"; then
+      t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+      case $t in '' | '?' | '??') ;; *) echo "/dev/$t" ;; esac
+      return
+    fi
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+}
+quiet_watch() {
+  local tty; tty=$(own_tty)
+  [ -n "$tty" ] || return
+  LITTERBOX_TTY=$tty nohup "$dir/lib/quiet-watch" "$agent" "$W" </dev/null >/dev/null 2>&1 &
+}
+
 # The kitty calls get at most a second, so a slow kitty never holds up the
 # agent; normally they finish first, which keeps events in order.
 # (LITTERBOX_SYNC=1 runs them in the foreground, for tests.)
@@ -129,7 +152,8 @@ kitty_work() {
     end | cancel)
       set_state "" ;;
     running | busy)
-      set_state running ;;
+      set_state running
+      quiet_watch ;;
     needs)
       # Claude's idle_prompt is the 60-second "still waiting" nag; the stop alert covered it.
       [ "$(field .notification_type)" = idle_prompt ] && return
@@ -146,7 +170,7 @@ kitty_work() {
 }
 
 if in_kitty; then
-  case $event in needs | stop | failed) TTY=$(agent_tty) ;; esac   # before the hook's parent can go away
+  case $event in needs | stop | failed) TTY=${LITTERBOX_TTY:-$(agent_tty)} ;; esac   # before the hook's parent can go away
   if [ "${LITTERBOX_SYNC:-0}" = 1 ]; then kitty_work
   else
     kitty_work </dev/null >/dev/null 2>&1 &

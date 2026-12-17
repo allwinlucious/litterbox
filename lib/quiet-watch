@@ -1,0 +1,41 @@
+#!/bin/bash
+# quiet-watch AGENT WINDOW: started by the hook when a Cursor or Antigravity window starts
+# working. Their hooks have no event for "waiting for you", so while the window is
+# "running", a screen that hasn't changed for LITTERBOX_QUIET seconds (45) marks it
+# "needs" (orange tab, alert); the next change on screen marks it "running" again.
+# It leaves when the turn ends, the window goes, or someone else set "needs".
+agent=$1 W=$2
+dir=$(cd "$(dirname "$0")/.." && pwd)
+quiet=${LITTERBOX_QUIET:-45} poll=${LITTERBOX_POLL:-5}
+pids=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/quiet
+mkdir -p "$pids" || exit 0
+pidfile=$pids/${KITTY_PID:-0}-$W.pid
+other=$(cat "$pidfile" 2>/dev/null)
+[ -n "$other" ] && [ "$other" != $$ ] && kill -0 "$other" 2>/dev/null && exit 0   # one per window
+echo $$ > "$pidfile"
+trap '[ "$(cat "$pidfile" 2>/dev/null)" = $$ ] && rm -f "$pidfile"' EXIT
+
+state() {
+  kitten @ ls --match "id:$W" 2>/dev/null |
+    jq -r --argjson w "$W" '.[].tabs[].windows[] | select(.id == $w) | .user_vars.agent_state // empty'
+}
+screen() { local text; text=$(kitten @ get-text --match "id:$W" 2>/dev/null) || return 1; cksum <<<"$text"; }
+hook() { KITTY_WINDOW_ID=$W "$dir/hooks/litterbox-hook" "$agent" "$1" >/dev/null 2>&1; }
+
+last=$(screen) || exit 0
+since=$SECONDS marked=
+while sleep "$poll"; do
+  case $(state) in
+    running) ;;
+    needs) [ -n "$marked" ] || exit 0 ;;   # the agent itself asked: not ours to clear
+    *) exit 0 ;;                           # turn over, or the window is gone
+  esac
+  now=$(screen) || exit 0
+  if [ "$now" != "$last" ]; then
+    last=$now since=$SECONDS
+    [ -n "$marked" ] && { marked=; hook running </dev/null; }
+  elif [ -z "$marked" ] && [ $((SECONDS - since)) -ge "$quiet" ]; then
+    marked=1
+    printf '{"message":"Nothing has changed on screen for %s s. It may be waiting for you."}' "$quiet" | hook needs
+  fi
+done
