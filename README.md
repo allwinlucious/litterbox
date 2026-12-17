@@ -16,7 +16,9 @@ Claude Code, Codex, Cursor CLI and Antigravity, without giving up your focus.
 
 </div>
 
-<!-- Demo: add assets/demo.gif here (a 20-second recording: agent working, tab turns blue, a helper opens beside it, a stage tab goes red). -->
+<p align="center">
+  <img src="assets/demo.gif" alt="Claude Code, Codex, Cursor and Antigravity in one kitty window: Claude opens a dev server, an API call and an image beside itself, runs the tests in a stage tab that turns red, and the other agents' tabs show done and needs-input." width="100%">
+</p>
 
 ---
 
@@ -195,7 +197,6 @@ Run <code>~/.local/share/litterbox/install.sh --uninstall</code>. It removes exa
 
 - [ ] Browser pane (`kpane browser URL`) using a WebKit build of [KittyBrowser](https://github.com/graiz/KittyBrowser)
 - [ ] Plugin manifests for each agent's plugin directory
-- [ ] Demo GIF
 
 ## Contributing
 
