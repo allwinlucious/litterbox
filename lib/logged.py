@@ -44,8 +44,10 @@ def write_some(fd, buf):
 
 
 def relay(fd, log):
-    """Copy keys to CMD and CMD's output here and to the log, never blocking on either side."""
+    """Copy keys to CMD and CMD's output here and to the log, never blocking on either side.
+    Returns why the log stopped being written, if it did; the stage goes on regardless."""
     to_cmd, to_out = bytearray(), bytearray()
+    log_error = None
     keys_open, cmd_open, out_open = True, True, True
     while cmd_open or to_out:
         if not out_open:
@@ -65,7 +67,11 @@ def relay(fd, log):
             if data == b"":
                 cmd_open = False
             elif data:
-                log.write(data)
+                if log_error is None:
+                    try:
+                        log.write(data)
+                    except OSError as e:
+                        log_error = e.strerror or str(e)
                 to_out += data
         if 0 in readable:
             try:
@@ -82,6 +88,7 @@ def relay(fd, log):
             out_open = write_some(1, to_out)
         if fd in writable:
             write_some(fd, to_cmd)   # if CMD's side is gone, its read side says so next
+    return log_error
 
 
 def end_group(pid):
@@ -116,13 +123,16 @@ def main():
     for sig in stops:                # from before CMD can start until it has been reaped
         signal.signal(sig, stop)
     gate, opened = os.pipe()
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)   # a stop waits until there is a CMD to clean up after
     pid, fd = pty.fork()
     if pid == 0:
         try:
             for sig in stops:
                 signal.signal(sig, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
             os.close(opened)
-            os.read(gate, 1)         # wait until the terminal is set up
+            if os.read(gate, 2) != b"go":   # the parent gave up before CMD was to start
+                os._exit(1)
             os.close(gate)
             signal.signal(signal.SIGPIPE, signal.SIG_DFL)   # Python ignores these; CMD must not inherit that
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
@@ -136,8 +146,9 @@ def main():
             fcntl.ioctl(fd, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
         except OSError:
             pass
-    saved, flags, stopped, status = None, {}, None, None
+    saved, flags, stopped, status, log_error = None, {}, None, None, None
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
         signal.signal(signal.SIGWINCH, resize)
         resize()
         if os.isatty(0):
@@ -155,7 +166,7 @@ def main():
             flags = {f: fcntl.fcntl(f, fcntl.F_GETFL) for f in (0, 1)}   # both first: they may be one terminal
             for f in (0, 1):
                 nonblocking(f)
-            relay(fd, log)
+            log_error = relay(fd, log)
         finally:
             signal.pthread_sigmask(signal.SIG_BLOCK, stops)   # a stop now waits until this terminal is back
             restore(saved, flags)
@@ -163,8 +174,16 @@ def main():
         _, status = os.waitpid(pid, 0)   # CMD may live on after closing its terminal; a stop still ends it
     except Stop as e:
         stopped = e.args[0]
+    except BaseException:            # whatever went wrong here, CMD must not outlive it
+        for sig in stops:
+            signal.signal(sig, signal.SIG_IGN)
+        restore(saved, flags)
+        end_group(pid)
+        raise
     for sig in stops:
         signal.signal(sig, signal.SIG_IGN)
+    if log_error:
+        sys.stderr.write("\r\nlogged.py: could not write the log (%s); later output is only on this screen\r\n" % log_error)
     if stopped:
         restore(saved, flags)
         end_group(pid)

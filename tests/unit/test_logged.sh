@@ -52,6 +52,20 @@ def finish(p, master, timeout=10, feed=b"", after=b""):
     end = 0; w.join()
     return code, out.decode("utf-8", "replace")
 
+def pid_in(path):
+    """A process group id from PATH, or None: never 0, 1 or our own group, which killpg would hit."""
+    try:
+        n = int(open(path).read())
+    except (OSError, ValueError):
+        return None
+    return n if n > 1 and n != os.getpgrp() else None
+
+def group_alive(group):
+    try:
+        os.killpg(group, 0); return True
+    except OSError:
+        return False
+
 def check(name, good, detail=""):
     print(("PASS " if good else "FAIL ") + name + ("" if good else ": " + detail.replace("\n", " ")[:300]))
 
@@ -86,9 +100,9 @@ end = time.time() + 5
 while not os.path.exists(pidfile) and time.time() < end:
     time.sleep(0.05)
 time.sleep(0.2)
-if not os.path.exists(pidfile):
+group = pid_in(pidfile)
+if not group:
     check("term_command_started", False, finish(p, m, 2)[1]); sys.exit()
-group = int(open(pidfile).read())
 p.send_signal(signal.SIGTERM)
 code, out = finish(p, m, 8)
 attrs = termios.tcgetattr(s)
@@ -118,11 +132,10 @@ def stubborn(name, closes_terminal, hang_up_first):
     except subprocess.TimeoutExpired:
         p.kill(); p.wait(); code = None
     time.sleep(0.3)
-    group = int(open(pidfile).read()) if os.path.exists(pidfile) else 0
-    try:
-        os.killpg(group, 0); alive = True
-    except OSError:
-        alive = False
+    group = pid_in(pidfile)
+    if not group:
+        check(name, False, "the command never wrote its pid (code=%s)" % code); return
+    alive = group_alive(group)
     if alive:
         os.killpg(group, signal.SIGKILL)
     check(name, code == 128 + signal.SIGTERM and not alive, "code=%s command alive=%s" % (code, alive))
@@ -132,8 +145,44 @@ stubborn("term_while_waiting_for_quiet_command", True, False)
 # 8. CMD's terminal starts with this terminal's settings, such as Ctrl-H for erase.
 code, out = finish(*start(["stty", "-a"], erase=b"\x08")[:2])
 check("terminal_settings_carried_over", "erase = ^H" in out, out[:300])
+
+def patched(cmd, patch):
+    """Run logged.py CMD with PATCH (Python, run after importing it as `logged`) applied first."""
+    master, slave = pty.openpty()
+    code = ("import os, pty, signal, sys, time; sys.argv = sys.argv[1:]; sys.path.insert(0, %r)\n"
+            "import logged\n%s\nsys.exit(logged.main())") % (lib, patch)
+    p = subprocess.Popen([sys.executable, "-c", code, logged, t + "/log", *cmd],
+                         stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    return p, master, slave
+
+# 1. Anything going wrong in the relay itself still ends the command and reaps it.
+pidfile = os.path.join(t, "broken.pid")
+p, m, s = patched(["sh", "-c", "trap '' HUP TERM; echo $$ > %s; sleep 30" % pidfile],
+                  "def relay(fd, log):\n    time.sleep(1); raise RuntimeError('relay broke')\nlogged.relay = relay")
+code, out = finish(p, m, 8)
+group = pid_in(pidfile)
+alive = bool(group) and group_alive(group)
+if alive:
+    os.killpg(group, signal.SIGKILL)
+check("relay_error_ends_the_command", group and code not in (None, 0) and not alive, "code=%s group=%s alive=%s %s" % (code, group, alive, out[-200:]))
+# ...and a log that can't be written is not fatal: the stage goes on and says so.
+p, m, s = patched(["sh", "-c", "echo shown; sleep 0.5; echo also-shown"],
+                  "class Full:\n    def write(self, data):\n        raise OSError(28, 'No space left on device')\n"
+                  "real = logged.relay\nlogged.relay = lambda fd, log: real(fd, Full())")
+code, out = finish(p, m, 8)
+check("log_write_failure_is_not_fatal", code == 0 and "also-shown" in out and "log" in out.lower(), "code=%s %s" % (code, out[-300:]))
+
+# 3. A stop right after the fork (before the relay starts) is handled: no traceback, nothing runs.
+marker = os.path.join(t, "ran-after-fork")
+p, m, s = patched(["sh", "-c", "touch %s" % marker],
+                  "real = pty.fork\ndef fork():\n    r = real()\n    r[0] and time.sleep(0.6)\n    return r\npty.fork = fork")
+time.sleep(0.25); p.send_signal(signal.SIGTERM)
+code, out = finish(p, m, 8)
+time.sleep(0.3)
+check("stop_right_after_fork", code == 128 + signal.SIGTERM and "Traceback" not in out and not os.path.exists(marker), "code=%s ran=%s %s" % (code, os.path.exists(marker), out[-300:]))
 PEOF
-)
+); harness=$?
+[ "$harness" = 0 ] || bad harness "the test script itself failed (exit $harness)"
 while read -r verdict name rest; do
   case $verdict in PASS) ok "$name" ;; FAIL) bad "${name%:}" "$rest" ;; *) bad harness "$verdict $name $rest" ;; esac
 done <<<"$results"

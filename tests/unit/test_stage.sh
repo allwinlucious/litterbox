@@ -1,6 +1,11 @@
 #!/bin/bash
 # Unit tests for bin/stage and bin/stage-run outside kitty (no tabs).
 . "$(dirname "$0")/lib.sh"
+kill_tree() { # PID: kill it and its direct children; nothing else, and only a plain process number
+  case $1 in ''|*[!0-9]*|0|1) return ;; esac
+  local c; for c in $(ps -A -o pid=,ppid= | awk -v p="$1" '$2 == p {print $1}'); do kill -9 "$c" 2>/dev/null; done
+  kill -9 "$1" 2>/dev/null
+}
 out_kitty
 out=$("$ROOT/bin/stage" lint -- sh -c 'echo inline-out; exit 3'); rc=$?
 [ "$rc" = 3 ] && [ "$out" = inline-out ] && ok stage_inline || bad stage_inline "rc=$rc out=$out"
@@ -19,7 +24,7 @@ run_runner() { # expected-code CMD... : runner writes the code and holds on fail
   "$ROOT/bin/stage-run" "$T/r" "$T/log" t --close-on-success -- "$@" </dev/null >/dev/null 2>&1 & local p=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/r" ] && break; sleep 0.3; done
   sleep 0.3; local alive=0; kill "$p" 2>/dev/null && alive=1
-  sleep 1; kill -0 "$p" 2>/dev/null && { pkill -9 -P "$p"; kill -9 "$p"; echo lingers; return; }   # TERM must end a held stage
+  sleep 1; kill -0 "$p" 2>/dev/null && { kill_tree "$p"; echo lingers; return; }   # TERM must end a held stage
   [ "$(cat "$T/r" 2>/dev/null)" = "$want" ] && echo "$alive"; rm -f "$T/r"
 }
 [ "$(run_runner 0 true)" = 0 ] && ok runner_pass_exits || bad runner_pass_exits x
@@ -83,17 +88,17 @@ out_kitty
 # The runner: stopped promptly, owns its panels, and closes them on every way out.
 "$ROOT/bin/stage-run" "$T/r3" "$T/log3" t -- sleep 30 </dev/null >/dev/null 2>&1 & p=$!; sleep 1
 kill -TERM "$p"; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 0.3; done
-if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; bad runner_term_is_prompt "still running 3 s after TERM"; else wait "$p"; rc=$?; [ "$rc" = 129 ] && ok runner_term_is_prompt || bad runner_term_is_prompt "rc=$rc"; fi
+if kill -0 "$p" 2>/dev/null; then kill_tree "$p"; bad runner_term_is_prompt "still running 3 s after TERM"; else wait "$p"; rc=$?; [ "$rc" = 129 ] && ok runner_term_is_prompt || bad runner_term_is_prompt "rc=$rc"; fi
 run_for() { # SECONDS CMD...: run CMD, but stop it (and what it started) if it is still there after SECONDS
   local s=$1; shift; "$@" & local p=$! i=0
   while [ $i -lt $((s * 10)) ]; do kill -0 "$p" 2>/dev/null || { wait "$p"; return; }; sleep 0.1; i=$((i + 1)); done
-  pkill -9 -P "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124
+  kill_tree "$p"; wait "$p" 2>/dev/null; return 124
 }
 term_right_after_result() { # RUNNER: TERM it the moment it has saved a failure; it must still end
   rm -f "$T/r7"; "$1" "$T/r7" "$T/log7" t -- sh -c 'exit 4' </dev/null >/dev/null 2>&1 & local p=$! i=0
   while [ ! -f "$T/r7" ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i + 1)); done
   kill -TERM "$p"; sleep 1.5
-  if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; echo lingers; else echo ended; fi
+  if kill -0 "$p" 2>/dev/null; then kill_tree "$p"; echo lingers; else echo ended; fi
 }
 [ "$(term_right_after_result "$ROOT/bin/stage-run")" = ended ] && ok term_between_result_and_hold || bad term_between_result_and_hold lingers
 R=$T/runner; mkdir -p "$R/bin"; cp "$ROOT/bin/stage-run" "$R/bin/"; ln -s "$ROOT/lib" "$R/lib"; ln -s "$ROOT/hooks" "$R/hooks"
@@ -108,8 +113,25 @@ printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n' "$T" > "$R/bin/kpane"; chmod 
 printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\ncase "$*" in *--panel*) sleep 1; echo opened >> "%s/kpane.args" ;; esac\n' "$T" "$T" > "$R/bin/kpane"
 : > "$T/kpane.args"; "$R/bin/stage-run" "$T/r8" "$T/log8" t --close-on-success --panel=a=x -- sh -c 'echo ran >> "$0"' "$T/kpane.args" </dev/null >/dev/null 2>&1 & p=$!
 sleep 0.3; kill -TERM "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
-if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; fi; wait "$p"; rc=$?; sleep 1.2
+if kill -0 "$p" 2>/dev/null; then kill_tree "$p"; fi; wait "$p"; rc=$?; sleep 1.2
 [ "$rc" = 129 ] && ! grep -q ran "$T/kpane.args" && [ "$(tail -1 "$T/kpane.args")" = panels ] && ok term_during_setup_skips_command || bad term_during_setup_skips_command "rc=$rc $(tr '\n' '|' < "$T/kpane.args")"
+# Setup stalls (kitty not answering): INT or TERM still ends the stage within seconds, closes panels, runs nothing.
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\ncase "$*" in *--panel*) echo started > "%s/setup"; exec sleep 30 ;; esac\n' "$T" "$T" > "$R/bin/kpane"
+for sig in INT TERM; do
+  : > "$T/kpane.args"; rm -f "$T/setup"
+  # started with default signal handling, as kitty starts it (a job started with & begins with INT ignored)
+  python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
+    "$R/bin/stage-run" "$T/r9" "$T/log9" t --close-on-success --panel=a=x -- sh -c 'echo ran >> "$0"' "$T/kpane.args" </dev/null >/dev/null 2>&1 & p=$!
+  i=0; while [ ! -f "$T/setup" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -"$sig" "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$p" 2>/dev/null; then kill_tree "$p"; lasted=long; else lasted=short; fi
+  wait "$p" 2>/dev/null
+  [ "$lasted" = short ] && ! grep -q ran "$T/kpane.args" && [ "$(tail -1 "$T/kpane.args")" = panels ] && ok "stalled_setup_$sig" || bad "stalled_setup_$sig" "$lasted $(tr '\n' '|' < "$T/kpane.args")"
+done
+# A panel that can't open is explained in the stage's own output; the result stays the command's.
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\ncase "$*" in *--panel*) echo "kpane: no panel a: remote control refused" >&2 ;; esac\n' "$T" > "$R/bin/kpane"
+"$R/bin/stage-run" "$T/r10" "$T/log10" t --close-on-success --panel=a=x -- sh -c 'exit 0' </dev/null >"$T/out10" 2>&1
+[ "$(cat "$T/r10")" = 0 ] && grep -q 'no panel a: remote control refused' "$T/out10" && ok panel_error_shown_in_stage || bad panel_error_shown_in_stage "$(cat "$T/r10" "$T/out10")"
 printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n' "$T" > "$R/bin/kpane"
 # kpane tab hands panels to the runner, and still prints the stage it started if kitty stops answering.
 in_kitty; export XDG_STATE_HOME=$T/state

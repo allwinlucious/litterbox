@@ -26,15 +26,20 @@ close_panels() {
 }
 
 hup='' cmd=''
-trap 'hup=1; [ -z "$cmd" ] || kill -TERM "$cmd" 2>/dev/null' HUP TERM   # tab closed or replaced: stop, record nothing
+trap 'hup=1; [ -z "$cmd" ] || kill -TERM "$cmd" 2>/dev/null' HUP INT TERM   # tab closed, replaced or ^C: stop, record nothing
 cancelled() { # a signal came before the command started: it never does
-  [ -n "$setup" ] && while kill -0 "$setup" 2>/dev/null; do wait "$setup"; done   # let the panels finish opening, then close them
+  if [ -n "$setup" ]; then        # give the panels a moment to finish opening, never more
+    i=0; while kill -0 "$setup" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+    kill "$setup" 2>/dev/null
+  fi
   close_panels; exit 129
 }
-setup=''
+setup='' panel_errors=$log.panels
 if [ ${#panels[@]} != 0 ]; then   # in the background, so a signal is handled at once
-  "$dir/bin/kpane" panels "${panels[@]}" </dev/null >/dev/null 2>&1 & setup=$!
+  "$dir/bin/kpane" panels "${panels[@]}" </dev/null >/dev/null 2>"$panel_errors" & setup=$!
   while kill -0 "$setup" 2>/dev/null && [ -z "$hup" ]; do wait "$setup"; done
+  [ -s "$panel_errors" ] && cat "$panel_errors" >&2   # say why a panel is missing, here in the tab
+  rm -f "$panel_errors"
 fi
 [ -n "$hup" ] && cancelled
 hook running </dev/null >/dev/null
