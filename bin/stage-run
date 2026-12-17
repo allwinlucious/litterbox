@@ -15,12 +15,7 @@ close_panels() { "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; }
 hup=
 trap 'hup=1' HUP TERM            # tab closed or replaced: record nothing
 hook running </dev/null >/dev/null
-# sh gives 127 for a missing command; BSD and util-linux script differ
-if script --version 2>/dev/null | grep -q util-linux; then
-  SHELL=/bin/bash script -qe -c "$(printf '%q ' sh -c 'exec "$@"' sh "$@")" "$log"   # %q is bash quoting
-else
-  script -q "$log" sh -c 'exec "$@"' sh "$@"
-fi
+"$dir/lib/logged.py" "$log" "$@"
 rc=$?
 [ -n "$hup" ] && { close_panels; exit 129; }
 if ! { printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"; }; then

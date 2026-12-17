@@ -24,6 +24,28 @@ run_runner() { # expected-code CMD... : runner writes the code and holds on fail
 [ "$(run_runner 0 true)" = 0 ] && ok runner_pass_exits || bad runner_pass_exits x
 [ "$(run_runner 7 sh -c 'echo boom; exit 7')" = 1 ] && grep -q boom "$T/log" && ok runner_fail_holds || bad runner_fail_holds "$(cat "$T/log" 2>&1)"
 [ "$(run_runner 127 nosuchcmd-xyz)" = 1 ] && ok runner_missing_127 || bad runner_missing_127 x
+# On a terminal: resizing reaches the command, keys reach it, and its exit code and output come back.
+out=$(python3 - "$ROOT/bin/stage-run" "$T" <<'PEOF'
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+run, t = sys.argv[1:]
+pid, fd = pty.fork()
+def size(cols): fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, cols, 0, 0))
+if pid == 0:
+    time.sleep(0.3)
+    os.execv(run, [run, t + "/r2", t + "/log2", "t", "--close-on-success", "--", "sh", "-c", "stty size; read x; stty size; echo got=$x; exit 5"])
+size(160)
+out, step, end = b"", 0, time.time() + 10
+while time.time() < end and not os.path.exists(t + "/r2"):
+    if select.select([fd], [], [], 0.1)[0]:
+        out += os.read(fd, 4096)
+    if step == 0 and b"24 160" in out:
+        step = 1; size(80); time.sleep(0.5); os.write(fd, b"hi\r")
+os.kill(pid, signal.SIGKILL)
+print(out.decode("utf-8", "replace"))
+PEOF
+)
+echo "$out" | grep -q '24 80' && ok resize_reaches_command || bad resize_reaches_command "$out"
+echo "$out" | grep -q 'got=hi' && [ "$(cat "$T/r2" 2>/dev/null)" = 5 ] && grep -q 'got=hi' "$T/log2" && ok keys_and_code || bad keys_and_code "$out $(cat "$T/r2")"
 # In kitty, with a stand-in kpane that records its arguments.
 F=$T/fake; mkdir -p "$F/bin"; cp "$ROOT/bin/stage" "$F/bin/stage"
 printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n[ "$1" = tab ] && { echo 5; exit 0; }\nexit "${WAITRC:-0}"\n' "$T" > "$F/bin/kpane"; chmod +x "$F/bin/kpane"
