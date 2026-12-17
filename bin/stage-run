@@ -21,7 +21,10 @@ else
 fi
 rc=$?
 [ -n "$hup" ] && exit 129
-printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"
+if ! { printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"; }; then
+  echo "stage: could not save the result to $result" >&2
+  exit "$rc"                     # closing the tab tells the waiter (exit 125)
+fi
 
 if [ "$rc" = 0 ]; then
   hook end </dev/null >/dev/null

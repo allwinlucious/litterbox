@@ -10,8 +10,10 @@ bad() { fail=$((fail+1)); echo "FAIL $1: $2"; }
 active_tab() { kitten @ ls | jq -c '[.[] | {os:.id, t:[.tabs[] | select(.is_active) | .id]}]'; }
 win_var() { kitten @ ls | jq -r --argjson id "$1" ".[].tabs[].windows[] | select(.id==\$id) | .user_vars.$2 // empty"; }
 exists() { kitten @ ls | jq -e --argjson id "$1" '[.[].tabs[].windows[] | select(.id==$id)] | length > 0' >/dev/null; }
-cleanup() { kitten @ ls | jq -r --arg me "$KITTY_WINDOW_ID" '.[].tabs[].windows[] | select(.user_vars.kpane_role=="stage" and .user_vars.helper_of==$me) | .id' |
-  while read -r id; do kitten @ close-window --match "id:$id" 2>/dev/null; done; }
+stage_ids() { kitten @ ls | jq -r --arg me "$KITTY_WINDOW_ID" '.[].tabs[].windows[] | select(.user_vars.kpane_role=="stage" and .user_vars.helper_of==$me) | .id'; }
+stages_before=" $(stage_ids | tr '\n' ' ') "    # stage tabs that were open before the tests: leave them
+cleanup() { stage_ids | while read -r id; do
+  case $stages_before in *" $id "*) ;; *) kitten @ close-window --match "id:$id" 2>/dev/null ;; esac; done; }
 trap cleanup EXIT
 
 tab_tests() {

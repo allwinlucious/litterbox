@@ -20,7 +20,8 @@ HOOK = os.path.join(ROOT, "hooks", "litterbox-hook")
 BEGIN, END = "# >>> litterbox >>>", "# <<< litterbox <<<"
 HOME = os.path.expanduser("~")
 EVENTS = ("session-start", "running", "needs", "stop", "failed", "end")
-OURS = re.compile(r"""litterbox-hook['"]? (claude|codex|cursor|agy) (%s)$""" % "|".join(EVENTS))
+CREATED = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
+                       "litterbox", "created")       # hook files install created (uninstall may delete only these)
 
 
 def codex_home():
@@ -74,18 +75,18 @@ class Run:
             return False
         if self.dry:
             return True
-        now = open(real).read() if os.path.exists(real) else None
-        if now != expected:
-            raise Skip("%s changed while installing; run the installer again" % path)
-        if now is not None:
-            self.backup(real)
         os.makedirs(os.path.dirname(real), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".litterbox-")
         try:
             with os.fdopen(fd, "w") as f:
                 f.write(text)
+            # Compare as late as possible, so an edit made meanwhile isn't overwritten.
+            now = open(real).read() if os.path.exists(real) else None
+            if now != expected:
+                raise Skip("%s changed while installing; run the installer again" % path)
             if now is not None:
                 shutil.copymode(real, tmp)
+                self.backup(real)
             os.replace(tmp, real)
         except BaseException:
             if os.path.exists(tmp):
@@ -111,8 +112,48 @@ def command(agent, event):
     return "%s %s %s" % (shlex.quote(HOOK), agent, event)
 
 
+def no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    dup = next((k for k in keys if keys.count(k) > 1), None)
+    if dup is not None:
+        raise ValueError("duplicate key %s" % json.dumps(dup))
+    return dict(pairs)
+
+
+def created(path, add=None):
+    """Did install create this very file (same path and inode)? With add=True/False,
+    record or forget it. Recording is best effort: unrecorded files are never deleted."""
+    try:
+        entry = "%d\t%s" % (os.stat(path).st_ino, path)
+    except OSError:
+        return False
+    try:
+        entries = set(open(CREATED).read().splitlines())
+    except OSError:
+        entries = set()
+    if add is None:
+        return entry in entries
+    new = entries | {entry} if add else {e for e in entries if not e.endswith("\t" + path)}
+    if new != entries:
+        try:
+            os.makedirs(os.path.dirname(CREATED), exist_ok=True)
+            with open(CREATED, "w") as f:
+                f.write("".join(e + "\n" for e in sorted(new)))
+        except OSError:
+            return False
+    return True
+
+
 def ours(handler):
-    return isinstance(handler, dict) and bool(OURS.search(str(handler.get("command", "")).strip()))
+    """Exactly the command install generates: <path>/hooks/litterbox-hook AGENT EVENT."""
+    if not isinstance(handler, dict):
+        return False
+    try:
+        words = shlex.split(str(handler.get("command", "")))
+    except ValueError:
+        return False
+    return (len(words) == 3 and words[0].endswith("/hooks/litterbox-hook")
+            and words[1] in ("claude", "codex", "cursor", "agy") and words[2] in EVENTS)
 
 
 # ---------------------------------------------------------------- hook files
@@ -124,8 +165,8 @@ def strip_hooks(style, data):
         group = data.get("litterbox")
         if group is None:
             return False
-        if not isinstance(group, dict) or any(
-                not ours(h) for v in group.values() if isinstance(v, list) for h in v):
+        if not isinstance(group, dict) or not all(
+                isinstance(v, list) and all(ours(h) for h in v) for v in group.values()):
             raise Skip("its \"litterbox\" entry holds hooks that aren't ours")
         del data["litterbox"]
         return True
@@ -191,7 +232,7 @@ def agent_hooks(run, agent, spec, install):
     old = read(path)
     try:
         try:
-            data = json.loads(old) if old is not None else {}
+            data = json.loads(old, object_pairs_hook=no_duplicates) if old is not None else {}
         except ValueError as e:
             raise Skip("it isn't plain JSON (%s)" % e)
         check_shape(spec["style"], data)
@@ -200,14 +241,18 @@ def agent_hooks(run, agent, spec, install):
             add_hooks(agent, spec, data)
         elif not removed:
             return
-        if not install and data in ({}, {"version": 1}):
+        if not install and data in ({}, {"version": 1}) and created(path) and not os.path.islink(path):
+            created(path, False) if not run.dry else None
             if run.remove(path):
-                run.say("%s: removed %s (it only held litterbox hooks)" % (spec["name"], path))
+                run.say("%s: removed %s (litterbox created it)" % (spec["name"], path))
             return
         text = json.dumps(data, indent=2) + "\n"
         if old is not None and json.loads(old) == data:
             text = old                             # same content: keep the user's formatting
         if run.write(path, text, old):
+            if install and old is None and not run.dry and not created(path, True):
+                run.notes.append("%s: couldn't record that litterbox created %s; uninstall will empty it, not delete it"
+                                 % (spec["name"], path))
             run.say("%s: %s hooks in %s" % (spec["name"], "added" if install else "removed", path))
         else:
             run.say("%s: hooks already up to date in %s" % (spec["name"], path))
@@ -217,16 +262,19 @@ def agent_hooks(run, agent, spec, install):
 
 # ---------------------------------------------------------------- text blocks
 
-BLOCK_RE = re.compile(r"\n?%s\n.*?%s\n?" % (re.escape(BEGIN), re.escape(END)), re.S)
+BLOCK_RE = re.compile(r"\n?^%s\n.*?^%s$\n?" % (re.escape(BEGIN), re.escape(END)), re.S | re.M)
 
 
-def drop_block(text):
+def drop_block(text, path="a file"):
+    marks = [line for line in text.split("\n") if line in (BEGIN, END)]
+    if marks != [BEGIN, END] * (len(marks) // 2):
+        raise Skip("%s has a litterbox start or end marker without its partner; fix or remove it" % path)
     return BLOCK_RE.sub("", text)
 
 
-def with_block(text, lines):
+def with_block(text, lines, path="a file"):
     """Append our block after a blank line; drop_block() restores the text exactly."""
-    base = drop_block(text)
+    base = drop_block(text, path)
     if base and not base.endswith("\n"):
         base += "\n"
     return base + "\n" + "\n".join([BEGIN] + lines + [END]) + "\n"
@@ -240,7 +288,7 @@ def kitty_settings(path, seen=None):
     if real in seen or not os.path.isfile(real):
         return found
     seen.add(real)
-    for line in drop_block(open(real).read()).splitlines():
+    for line in drop_block(open(real).read(), real).splitlines():
         m = re.match(r"\s*(allow_remote_control|listen_on|enabled_layouts|include|globinclude)\s+(.+?)\s*$", line)
         if not m:
             continue
@@ -248,7 +296,7 @@ def kitty_settings(path, seen=None):
         if key in ("include", "globinclude"):
             pattern = os.path.expanduser(os.path.expandvars(value))
             pattern = pattern if os.path.isabs(pattern) else os.path.join(os.path.dirname(real), pattern)
-            for inc in sorted(glob.glob(pattern)):
+            for inc in sorted(glob.glob(pattern, recursive=True)):
                 found.update(kitty_settings(inc, seen))
         else:
             found[key] = value
@@ -267,7 +315,7 @@ def kitty_conf(run, install):
     path = os.path.join(base, "kitty.conf")
     old = read(path)
     if not install:
-        if old and BEGIN in old and run.write(path, drop_block(old), old):
+        if old and BEGIN in old and run.write(path, drop_block(old, path), old):
             run.say("kitty: removed remote control settings from %s" % path)
         return
     found = kitty_settings(path)
@@ -285,7 +333,7 @@ def kitty_conf(run, install):
         return
     lines = ["# Lets coding agents open windows beside themselves (litterbox).",
              "allow_remote_control socket-only", "listen_on " + socket_setting()]
-    if run.write(path, with_block(old or "", lines), old):
+    if run.write(path, with_block(old or "", lines, path), old):
         run.say("kitty: turned on remote control in %s (restart kitty to apply)" % path)
 
 
@@ -300,9 +348,9 @@ def shell_rc(run, install):
     for path in ([rcs[shell]] if install else rcs.values()):
         old = read(path)
         if install:
-            if run.write(path, with_block(old or "", [line]), old):
+            if run.write(path, with_block(old or "", [line], path), old):
                 run.say("shell: %s now loads shell/init.sh (Claude teammates as kitty panes)" % path)
-        elif old and BEGIN in old and run.write(path, drop_block(old), old):
+        elif old and BEGIN in old and run.write(path, drop_block(old, path), old):
             run.say("shell: removed litterbox from %s" % path)
 
 
@@ -363,10 +411,11 @@ def main():
 
     for n in names:
         agent_hooks(run, n, AGENTS[n], install)
-    steps = [] if a.no_kitty_conf else [kitty_conf]
-    if not a.no_shell and ("claude" in names or not install):
-        steps.append(shell_rc)
-    steps.append(bin_links)
+    steps = [] if a.no_kitty_conf or (a.uninstall and a.agents) else [kitty_conf]
+    if not (a.uninstall and a.agents):            # shared parts go only with a full uninstall
+        if not a.no_shell and ("claude" in names or not install):
+            steps.append(shell_rc)
+        steps.append(bin_links)
     for step in steps:
         try:
             step(run, install)

@@ -485,6 +485,8 @@ def cmd_kill_pane(args):
 
 def cmd_kill_session(args):
     vals, bools, pos = parse(args, "t", "aC")
+    if "a" in bools:
+        raise KittyError("kill-session -a (all but the target) isn't supported")
     name = (last(vals, "t") or SESSION).split(":")[0]
     L = Layout()
     owned = session_windows(name, L)
@@ -495,7 +497,9 @@ def cmd_kill_session(args):
 
 
 def cmd_kill_window(args):
-    vals, _, _ = parse(args, "t", "a")
+    vals, bools, _ = parse(args, "t", "a")
+    if "a" in bools:
+        raise KittyError("kill-window -a (all but the target) isn't supported")
     L = Layout()
     tab = resolve_tab(last(vals, "t"), L)
     if not all(w.get("user_vars", {}).get(TEAM_VAR) for w in tab["windows"]):

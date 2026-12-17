@@ -64,7 +64,7 @@ Running several coding agents in one terminal gets messy fast. You can't tell wh
 
 ## Install
 
-**Requirements:** kitty 0.51 or later on macOS or Linux, with the `splits` layout enabled; `python3`, `jq` and `git`; and at least one of `claude`, `codex`, `cursor-agent` or `agy`.
+**Requirements:** kitty 0.51 or later on macOS or Linux, with the `splits` layout enabled (helpers line up in a column when it is the tab's active layout); Python 3.7+ at `/usr/bin/python3`, `jq` and `git`; and at least one of `claude`, `codex`, `cursor-agent` or `agy`.
 
 ```bash
 git clone https://github.com/allwinlucious/litterbox ~/.local/share/litterbox
@@ -140,7 +140,7 @@ Running a stage again replaces its tab. `--timeout S` stops waiting with exit 12
 
 ## Claude Code teammates
 
-With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code opens teammates in split panes only inside tmux or iTerm2. litterbox starts `claude` with `TMUX` pointing at a stand-in that turns those tmux commands into kitty splits. Teammates stack in one column beside the lead, and focus stays with you.
+With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code opens teammates in split panes only inside tmux or iTerm2. litterbox starts `claude` with `TMUX` pointing at a stand-in that turns those tmux commands into kitty splits. Teammates stack in one column beside the lead, and focus stays with you. If you already have a `claude` alias, litterbox leaves it alone; wrap it to get teammate panes: `alias claude='_litterbox_env command claude --model opus'`.
 
 - `LITTERBOX_TEAMS=0` turns this off.
 - To wrap your own launcher, use `alias c='_litterbox_env claude --model opus'`.

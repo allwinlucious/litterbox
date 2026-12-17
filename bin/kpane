@@ -54,12 +54,13 @@ def role_window(L, me, role):
 def open_helper(me, cmd, title=None, hold=False, cwd=None, role="run", replace=None):
     L = Layout()
     column = [w["id"] for w in helpers(L, me)]
+    team = [w["id"] for w in L.tab_of(me)["windows"] if w.get("user_vars", {}).get("tmux_team_of") == str(me)]
     if replace in column:                      # reopen in the same slot
         wid = launch(next_to=replace, location="hsplit", cwd=cwd or os.getcwd(), title=title,
                      hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
         kitten("close-window", "--match", "id:%d" % replace, check=False)
-    elif column:
-        wid = launch(next_to=column[-1], location="hsplit", cwd=cwd or os.getcwd(), title=title,
+    elif column or team:                       # stack under the helpers, or under the teammates
+        wid = launch(next_to=(column or team)[-1], location="hsplit", cwd=cwd or os.getcwd(), title=title,
                      hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], cmd=cmd)
     else:
         wid = launch(next_to=me, location="vsplit", cwd=cwd or os.getcwd(), title=title,
@@ -90,6 +91,7 @@ def open_stage(me, name, cmd, cwd, close_on_success):
         f = os.path.join(STAGES, f)
         if time.time() - os.path.getmtime(f) > 7 * 86400:
             os.remove(f)
+    started = time.time() - 1
     osw = L.os_window_of(me)
     active_before = next((t["id"] for t in osw["tabs"] if t.get("is_active")), None)
     # The window id is only known inside the tab, so the result and log paths
@@ -108,30 +110,34 @@ def open_stage(me, name, cmd, cwd, close_on_success):
         now = next((t["id"] for t in Layout().os_window_of(me)["tabs"] if t.get("is_active")), None)
         if now != active_before:
             kitten("action", "--match", "id:%d" % wid, "goto_tab", "-1", check=False)
-    with open(stage_base(wid) + ".owner", "w") as f:
-        f.write("%d\n" % me)
+    with open(stage_base(wid) + ".owner", "w") as f:   # the start time sets older results aside
+        f.write("%d %.3f\n" % (me, started))
     return wid
 
 
 def wait_stage(me, wid, timeout):
     base = stage_base(wid)
     try:
-        owner = open(base + ".owner").read().strip()
-    except OSError:
-        owner = None
+        owner, started = (open(base + ".owner").read().split() + ["0"])[:2]
+    except (OSError, ValueError):
+        owner, started = None, "0"
     if owner != str(me):
         die("window %s is not one of your stage tabs" % wid, 2)
     deadline = None if timeout is None else time.time() + timeout
-    while True:
+
+    def result():                                # None until this run (not an earlier kitty's) finishes
         try:
-            return int(open(base + ".exit").read().strip())
+            if os.path.getmtime(base + ".exit") >= float(started):
+                return int(open(base + ".exit").read().strip())
         except (OSError, ValueError):
             pass
+        return None
+    while True:
+        if result() is not None:
+            return result()
         if wid not in Layout().windows:
-            try:                                 # it may have finished just now
-                return int(open(base + ".exit").read().strip())
-            except (OSError, ValueError):
-                return 125
+            rc = result()                        # it may have finished just now
+            return 125 if rc is None else rc
         if deadline is not None and time.time() >= deadline:
             return 124
         time.sleep(0.5)

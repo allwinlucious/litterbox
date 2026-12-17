@@ -2,7 +2,7 @@
 
 You are installing litterbox for the user. It changes files in their home folder, so show them what will change and get a yes before changing anything.
 
-1. **Check the basics.** Run `command -v kitty kitten python3 jq git`. If `kitty` or `kitten` is missing, stop and tell the user that litterbox needs the kitty terminal. If `jq` is missing, ask the user to install it with their package manager. Don't install it yourself.
+1. **Check the basics.** Run `command -v kitty kitten jq git` and check `/usr/bin/python3 --version` is 3.7 or later. If `kitty` or `kitten` is missing, stop and tell the user that litterbox needs the kitty terminal. If `jq` is missing, ask the user to install it with their package manager. Don't install it yourself.
 
 2. **Get the code.** If `~/.local/share/litterbox` doesn't exist:
    ```bash

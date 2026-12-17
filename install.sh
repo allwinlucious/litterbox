@@ -4,5 +4,7 @@
 #                [--no-kitty-conf] [--no-shell]
 # Backs up every file before changing it. Run it again to update; --uninstall
 # removes only what it added.
-command -v python3 >/dev/null 2>&1 || { echo "litterbox needs python3" >&2; exit 1; }
-exec python3 -I "$(cd "$(dirname "$0")" && pwd)/lib/install.py" "$@"
+# kpane and the tmux stand-in run /usr/bin/python3, so that is the one to check.
+/usr/bin/python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2>/dev/null ||
+  { echo "litterbox needs Python 3.7 or later at /usr/bin/python3" >&2; exit 1; }
+exec /usr/bin/python3 -I -B "$(cd "$(dirname "$0")" && pwd)/lib/install.py" "$@"

@@ -22,10 +22,10 @@ if [ "$1" = --done ]; then
   exit 0
 fi
 name=$1; shift
-keep='' timeout=''
+close=--close-on-success timeout=''
 while [ $# -gt 0 ]; do
   case $1 in
-    --keep) keep=1; shift ;;
+    --keep) close=''; shift ;;
     --timeout) [ $# -ge 2 ] || usage; timeout=$2; shift 2 ;;
     --) shift; break ;;
     *) usage ;;
@@ -40,18 +40,23 @@ fi
 
 in_kitty || exec "$@"                       # not in kitty: run inline
 
-id=$("$dir/bin/kpane" tab --stage "$name" ${keep:---close-on-success} -- "$@") || exit $?
+id=$("$dir/bin/kpane" tab --stage "$name" ${close:+"$close"} -- "$@") || exit $?
 echo "stage $name: running in kitty tab (window $id)" >&2
 "$dir/bin/kpane" wait "$id" ${timeout:+--timeout "$timeout"}
 rc=$?
-log=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/stages/$KITTY_PID-$id.log
+base=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/stages/$KITTY_PID-$id
+log=$base.log
+# 124 and 125 come from the waiter unless the command itself exited with them
+[ -f "$base.exit" ] && [ "$(cat "$base.exit")" = "$rc" ] && special=0 || special=1
 if [ -f "$log" ]; then
   tail -n 80 "$log" | perl -pe 's/\^D\x08\x08//g; s/\e\[[0-9;?]*[ -\/]*[@-~]//g; s/\e\][^\a\e]*(\a|\e\\)//g; s/\e[()][A-Za-z0-9]//g; s/\r+\n/\n/g; s/[^\n]*\r//g'
 fi
 case $rc in
   0)   echo "stage $name: passed" >&2 ;;
-  124) echo "stage $name: still running after ${timeout}s (window $id); wait again with: kpane wait $id" >&2 ;;
-  125) echo "stage $name: tab closed before it finished" >&2 ;;
+  124) [ "$special" = 0 ] && { echo "stage $name: failed (exit $rc); its tab stays open" >&2; exit $rc; }
+       echo "stage $name: still running after ${timeout}s (window $id); wait again with: kpane wait $id" >&2 ;;
+  125) [ "$special" = 0 ] && { echo "stage $name: failed (exit $rc); its tab stays open" >&2; exit $rc; }
+       echo "stage $name: tab closed before it finished" >&2 ;;
   *)   echo "stage $name: failed (exit $rc); its tab stays open" >&2 ;;
 esac
 exit $rc

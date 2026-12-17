@@ -15,4 +15,6 @@ _litterbox_env() {
     "$@"
   fi
 }
-claude() { _litterbox_env command claude "$@"; }
+# Skipped if you already have a `claude` alias (eval keeps the alias from breaking
+# this definition); wrap that alias with _litterbox_env instead.
+alias claude >/dev/null 2>&1 || eval 'claude() { _litterbox_env command claude "$@"; }'

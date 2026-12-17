@@ -13,6 +13,7 @@ cat > "$T/bin/kitten" <<'KEOF'
 [ -n "$KSLOW" ] && sleep "$KSLOW"
 echo "$*" >> "$KLOG"
 [ "$2" = ls ] && cat "$KLS"
+[ "$2" = launch ] && echo "${KLAUNCH:-9}"
 exit 0
 KEOF
 chmod +x "$T/bin/kitten"

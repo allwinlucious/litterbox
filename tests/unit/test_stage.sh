@@ -18,4 +18,26 @@ run_runner() { # expected-code CMD... : runner writes the code and holds on fail
 [ "$(run_runner 0 true)" = 0 ] && ok runner_pass_exits || bad runner_pass_exits x
 [ "$(run_runner 7 sh -c 'echo boom; exit 7')" = 1 ] && grep -q boom "$T/log" && ok runner_fail_holds || bad runner_fail_holds "$(cat "$T/log" 2>&1)"
 [ "$(run_runner 127 nosuchcmd-xyz)" = 1 ] && ok runner_missing_127 || bad runner_missing_127 x
+# In kitty, with a stand-in kpane that records its arguments.
+F=$T/fake; mkdir -p "$F/bin"; cp "$ROOT/bin/stage" "$F/bin/stage"
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n[ "$1" = tab ] && { echo 5; exit 0; }\nexit "${WAITRC:-0}"\n' "$T" > "$F/bin/kpane"; chmod +x "$F/bin/kpane"
+in_kitty; export XDG_STATE_HOME=$T/state; mkdir -p "$T/state/litterbox/stages"
+: > "$T/kpane.args"; "$F/bin/stage" lint --keep -- true 2>/dev/null
+grep -qx 'tab --stage lint -- true' "$T/kpane.args" && ok stage_keep_flag || bad stage_keep_flag "$(cat "$T/kpane.args")"
+: > "$T/kpane.args"; "$F/bin/stage" lint -- true 2>/dev/null
+grep -qx 'tab --stage lint --close-on-success -- true' "$T/kpane.args" && ok stage_close_flag || bad stage_close_flag "$(cat "$T/kpane.args")"
+echo 124 > "$T/state/litterbox/stages/1-5.exit"
+msg=$(WAITRC=124 "$F/bin/stage" lint -- timeout 1 sleep 5 2>&1 >/dev/null); rc=$?
+[ "$rc" = 124 ] && echo "$msg" | grep -q 'failed (exit 124)' && ok stage_real_124 || bad stage_real_124 "rc=$rc $msg"
+rm -f "$T/state/litterbox/stages/1-5.exit"
+msg=$(WAITRC=124 "$F/bin/stage" lint --timeout 3 -- sleep 9 2>&1 >/dev/null)
+echo "$msg" | grep -q 'still running' && ok stage_wait_timeout || bad stage_wait_timeout "$msg"
+out_kitty
+# A result left by an earlier kitty with the same pid and window id is dropped at launch.
+in_kitty; export XDG_STATE_HOME=$T/state; S=$T/state/litterbox/stages; mkdir -p "$S"
+echo 0 > "$S/1-9.exit"; echo old > "$S/1-9.log"; python3 -c 'import os, sys, time; [os.utime(f, (time.time() - 2 * 86400,) * 2) for f in sys.argv[1:]]' "$S/1-9.exit" "$S/1-9.log"  # two days old
+"$ROOT/bin/kpane" tab --stage t -- true >/dev/null 2>"$T/err"
+"$ROOT/bin/kpane" wait 9 --timeout 1 >/dev/null 2>>"$T/err"; rc=$?
+[ "$rc" != 0 ] && ok stale_result_ignored || bad stale_result_ignored "rc=$rc $(ls "$S"; cat "$T/err")"
+out_kitty
 done_tests

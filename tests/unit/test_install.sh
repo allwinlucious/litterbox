@@ -3,7 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 INSTALL=$ROOT/install.sh
 setup_home() {
-  export HOME=$T/home XDG_CONFIG_HOME='' KITTY_CONFIG_DIRECTORY='' SHELL=/bin/zsh PATH="$T/bin:/usr/bin:/bin"
+  unset CODEX_HOME; export HOME=$T/home XDG_CONFIG_HOME='' XDG_STATE_HOME='' KITTY_CONFIG_DIRECTORY='' SHELL=/bin/zsh PATH="$T/bin:/usr/bin:/bin"
   rm -rf "$HOME"; mkdir -p "$HOME/.claude" "$HOME/.config/kitty"
   for a in claude codex cursor-agent agy; do printf '#!/bin/sh\n' > "$T/bin/$a"; chmod +x "$T/bin/$a"; done
   printf '{\n  "env": {"X": "1"},\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other-stop"}]}]}\n}\n' > "$HOME/.claude/settings.json"
@@ -96,10 +96,13 @@ setup_home; mkdir -p "$HOME/.codex"; echo '{"hooks": null}' > "$HOME/.codex/hook
   ok bad_shape_reported || bad bad_shape_reported "rc=$rc $(cat "$T/out")"
 
 # a checkout path with shell characters still works
-setup_home; W="$T/we ird \$x & y"; mkdir -p "$W"; cp -R "$ROOT/." "$W/"
+setup_home; W="$T/we ird \$x & y's"; mkdir -p "$W"; cp -R "$ROOT/." "$W/"
 "$W/install.sh" --agents cursor,claude >/dev/null 2>&1
 cmd=$(jq -r '.hooks.beforeSubmitPrompt[0].command' "$HOME/.cursor/hooks.json")
 [ "$(echo '{}' | sh -c "$cmd")" = '{"continue":true}' ] && ok quoted_hook_command || bad quoted_hook_command "$cmd"
+"$W/install.sh" --agents cursor,claude >/dev/null 2>&1
+[ "$(jq '.hooks.beforeSubmitPrompt | length' "$HOME/.cursor/hooks.json")" = 1 ] && ok quoted_path_reinstall_no_duplicates ||
+  bad quoted_path_reinstall_no_duplicates "$(cat "$HOME/.cursor/hooks.json")"
 ( unset LITTERBOX_DIR; . "$HOME/.zshrc" 2>/dev/null; [ "$(cd "$LITTERBOX_DIR" && pwd -P)" = "$(cd "$W" && pwd -P)" ] ) && ok quoted_rc_line || bad quoted_rc_line "$(cat "$HOME/.zshrc")"
 
 # CODEX_HOME is respected; Codex SessionEnd stays within its 3 s limit
@@ -120,4 +123,52 @@ cp "$HOME/.config/kitty/kitty.conf" "$T/k"
 "$INSTALL" >"$T/out" 2>&1
 cmp -s "$HOME/.config/kitty/kitty.conf" "$T/k" && ok include_respected || bad include_respected "$(cat "$HOME/.config/kitty/kitty.conf")"
 grep -q 'splits' "$T/out" && ok layout_note || bad layout_note "$(cat "$T/out")"
+# Files that existed before install survive uninstall (emptied, not deleted), symlinks included.
+setup_home; mkdir -p "$HOME/.codex" "$HOME/dotfiles" "$HOME/.cursor"
+printf '{}\n' > "$HOME/.codex/hooks.json"
+printf '{"version": 1}\n' > "$HOME/dotfiles/cursor.json"; ln -s "$HOME/dotfiles/cursor.json" "$HOME/.cursor/hooks.json"
+"$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+[ "$(jq -c . "$HOME/.codex/hooks.json" 2>&1)" = '{}' ] && [ -L "$HOME/.cursor/hooks.json" ] &&
+  [ "$(jq -c . "$HOME/dotfiles/cursor.json")" = '{"version":1}' ] && ok preexisting_files_kept ||
+  bad preexisting_files_kept "$(ls -l "$HOME/.codex" "$HOME/.cursor" 2>&1; cat "$HOME/dotfiles/cursor.json")"
+
+# Only our exact command counts as ours: a user hook that merely ends like ours stays.
+setup_home
+jq '.hooks.Stop += [{"hooks": [{"type": "command", "command": "echo litterbox-hook claude stop"}]}]' "$C" > "$T/s" && cp "$T/s" "$C" && cp "$C" "$T/claude.orig"
+"$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+[ "$(jq -S . "$C")" = "$(jq -S . "$T/claude.orig")" ] && ok lookalike_suffix_kept || bad lookalike_suffix_kept "$(cat "$C")"
+
+# An Antigravity "litterbox" entry in a shape we don't know is left alone.
+setup_home; mkdir -p "$HOME/.gemini/config"; G=$HOME/.gemini/config/hooks.json
+printf '{"litterbox": {"Stop": {"command": "x"}}}\n' > "$G"; cp "$G" "$T/g"
+"$INSTALL" --uninstall >"$T/out" 2>&1
+cmp -s "$G" "$T/g" && grep -q problem "$T/out" && ok agy_unknown_shape_kept || bad agy_unknown_shape_kept "$(cat "$G" "$T/out")"
+
+# Duplicate JSON keys would lose one of the values: leave the file alone.
+setup_home; printf '{"env": {"A": "1"}, "env": {"B": "2"}}\n' > "$C"; cp "$C" "$T/d"
+"$INSTALL" --agents claude >"$T/out" 2>&1
+cmp -s "$C" "$T/d" && grep -qi duplicate "$T/out" && ok duplicate_keys_kept || bad duplicate_keys_kept "$(cat "$C" "$T/out")"
+
+# A block with a missing end marker is reported, and nothing after it is touched.
+setup_home; printf 'export A=1\n\n# >>> litterbox >>>\nold line\nexport KEEP=1\n' > "$HOME/.zshrc"; cp "$HOME/.zshrc" "$T/z"
+"$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall >"$T/out" 2>&1
+grep -qx 'export KEEP=1' "$HOME/.zshrc" && grep -q problem "$T/out" && ok malformed_block_kept || bad malformed_block_kept "$(cat "$HOME/.zshrc" "$T/out")"
+
+# Uninstalling one agent keeps what the others still use.
+setup_home; "$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall --agents codex >/dev/null 2>&1
+[ -L "$HOME/.local/bin/kpane" ] && grep -q 'shell/init.sh' "$HOME/.zshrc" && grep -q litterbox "$HOME/.config/kitty/kitty.conf" &&
+  ! grep -q litterbox-hook "$HOME/.codex/hooks.json" 2>/dev/null && ok scoped_uninstall_keeps_shared ||
+  bad scoped_uninstall_keeps_shared "$(ls -l "$HOME/.local/bin" 2>&1; cat "$HOME/.zshrc")"
+
+# Settings in a recursive globinclude are found.
+setup_home; mkdir -p "$HOME/.config/kitty/kitty.d/a/b"
+printf 'globinclude kitty.d/**/*.conf\n' > "$HOME/.config/kitty/kitty.conf"
+printf 'allow_remote_control yes\nlisten_on unix:/tmp/k\n' > "$HOME/.config/kitty/kitty.d/a/b/rc.conf"; cp "$HOME/.config/kitty/kitty.conf" "$T/k"
+"$INSTALL" >/dev/null 2>&1
+cmp -s "$HOME/.config/kitty/kitty.conf" "$T/k" && ok recursive_include || bad recursive_include "$(cat "$HOME/.config/kitty/kitty.conf")"
+# A hook file the user replaced after install is theirs: uninstall empties it, never deletes it.
+setup_home; "$INSTALL" --agents codex >/dev/null 2>&1
+rm "$HOME/.codex/hooks.json"; printf '{}\n' > "$HOME/.codex/hooks.json"
+"$INSTALL" --agents codex >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+[ "$(jq -c . "$HOME/.codex/hooks.json" 2>&1)" = '{}' ] && ok replaced_file_kept || bad replaced_file_kept "$(ls -la "$HOME/.codex" 2>&1)"
 done_tests
