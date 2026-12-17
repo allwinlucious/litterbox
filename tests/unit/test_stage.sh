@@ -19,6 +19,7 @@ run_runner() { # expected-code CMD... : runner writes the code and holds on fail
   "$ROOT/bin/stage-run" "$T/r" "$T/log" t --close-on-success -- "$@" </dev/null >/dev/null 2>&1 & local p=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/r" ] && break; sleep 0.3; done
   sleep 0.3; local alive=0; kill "$p" 2>/dev/null && alive=1
+  sleep 1; kill -0 "$p" 2>/dev/null && { pkill -9 -P "$p"; kill -9 "$p"; echo lingers; return; }   # TERM must end a held stage
   [ "$(cat "$T/r" 2>/dev/null)" = "$want" ] && echo "$alive"; rm -f "$T/r"
 }
 [ "$(run_runner 0 true)" = 0 ] && ok runner_pass_exits || bad runner_pass_exits x
@@ -40,10 +41,17 @@ while time.time() < end and not os.path.exists(t + "/r2"):
         out += os.read(fd, 4096)
     if step == 0 and b"24 160" in out:
         step = 1; size(80); time.sleep(0.5); os.write(fd, b"hi\r")
-os.kill(pid, signal.SIGKILL)
+os.kill(pid, signal.SIGTERM)                 # as kitty does when the tab closes; the runner tidies up
+for _ in range(30):
+    if os.waitpid(pid, os.WNOHANG)[0]:
+        break
+    time.sleep(0.1)
+else:
+    os.kill(pid, signal.SIGKILL); print("runner ignored TERM")
 print(out.decode("utf-8", "replace"))
 PEOF
 )
+echo "$out" | grep -q 'ignored TERM' && bad runner_ends_on_term "$out" || ok runner_ends_on_term
 echo "$out" | grep -q '24 80' && ok resize_reaches_command || bad resize_reaches_command "$out"
 echo "$out" | grep -q 'got=hi' && [ "$(cat "$T/r2" 2>/dev/null)" = 5 ] && grep -q 'got=hi' "$T/log2" && ok keys_and_code || bad keys_and_code "$out $(cat "$T/r2")"
 # In kitty, with a stand-in kpane that records its arguments.
@@ -55,9 +63,9 @@ grep -qx 'tab --stage lint -- true' "$T/kpane.args" && ok stage_keep_flag || bad
 : > "$T/kpane.args"; "$F/bin/stage" lint -- true 2>/dev/null
 grep -qx 'tab --stage lint --close-on-success -- true' "$T/kpane.args" && ok stage_close_flag || bad stage_close_flag "$(cat "$T/kpane.args")"
 : > "$T/kpane.args"; "$F/bin/stage" lint --keep --panel "my log=tail -f a=b" -- true 2>/dev/null
-grep -qx 'tab --stage lint --panel my log=tail -f a=b -- true' "$T/kpane.args" && ok panel_command_may_contain_equals || bad panel_command_may_contain_equals "$(cat "$T/kpane.args")"
+grep -qx 'tab --stage lint --panel=my log=tail -f a=b -- true' "$T/kpane.args" && ok panel_command_may_contain_equals || bad panel_command_may_contain_equals "$(cat "$T/kpane.args")"
 : > "$T/kpane.args"; "$F/bin/stage" plan --panel "x=y"; "$F/bin/stage" --done
-[ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel x=y|panels|" ] && ok own_stage_panels || bad own_stage_panels "$(cat "$T/kpane.args")"
+[ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel=x=y|panels|" ] && ok own_stage_panels || bad own_stage_panels "$(cat "$T/kpane.args")"
 echo 124 > "$T/state/litterbox/stages/1-5.exit"
 msg=$(WAITRC=124 "$F/bin/stage" lint -- timeout 1 sleep 5 2>&1 >/dev/null); rc=$?
 [ "$rc" = 124 ] && echo "$msg" | grep -q 'failed (exit 124)' && ok stage_real_124 || bad stage_real_124 "rc=$rc $msg"
@@ -71,5 +79,52 @@ echo 0 > "$S/1-9.exit"; echo old > "$S/1-9.log"; python3 -c 'import os, sys, tim
 "$ROOT/bin/kpane" tab --stage t -- true >/dev/null 2>"$T/err"
 "$ROOT/bin/kpane" wait 9 --timeout 1 >/dev/null 2>>"$T/err"; rc=$?
 [ "$rc" != 0 ] && ok stale_result_ignored || bad stale_result_ignored "rc=$rc $(ls "$S"; cat "$T/err")"
+out_kitty
+# The runner: stopped promptly, owns its panels, and closes them on every way out.
+"$ROOT/bin/stage-run" "$T/r3" "$T/log3" t -- sleep 30 </dev/null >/dev/null 2>&1 & p=$!; sleep 1
+kill -TERM "$p"; for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2>/dev/null || break; sleep 0.3; done
+if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; bad runner_term_is_prompt "still running 3 s after TERM"; else wait "$p"; rc=$?; [ "$rc" = 129 ] && ok runner_term_is_prompt || bad runner_term_is_prompt "rc=$rc"; fi
+run_for() { # SECONDS CMD...: run CMD, but stop it (and what it started) if it is still there after SECONDS
+  local s=$1; shift; "$@" & local p=$! i=0
+  while [ $i -lt $((s * 10)) ]; do kill -0 "$p" 2>/dev/null || { wait "$p"; return; }; sleep 0.1; i=$((i + 1)); done
+  pkill -9 -P "$p" 2>/dev/null; kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124
+}
+term_right_after_result() { # RUNNER: TERM it the moment it has saved a failure; it must still end
+  rm -f "$T/r7"; "$1" "$T/r7" "$T/log7" t -- sh -c 'exit 4' </dev/null >/dev/null 2>&1 & local p=$! i=0
+  while [ ! -f "$T/r7" ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i + 1)); done
+  kill -TERM "$p"; sleep 1.5
+  if kill -0 "$p" 2>/dev/null; then pkill -9 -P "$p"; kill -9 "$p"; echo lingers; else echo ended; fi
+}
+[ "$(term_right_after_result "$ROOT/bin/stage-run")" = ended ] && ok term_between_result_and_hold || bad term_between_result_and_hold lingers
+R=$T/runner; mkdir -p "$R/bin"; cp "$ROOT/bin/stage-run" "$R/bin/"; ln -s "$ROOT/lib" "$R/lib"; ln -s "$ROOT/hooks" "$R/hooks"
+printf '#!/bin/sh\necho "$*" >> "%s/kpane.args"\n' "$T" > "$R/bin/kpane"; chmod +x "$R/bin/kpane"
+: > "$T/kpane.args"; run_for 5 "$R/bin/stage-run" "$T/r4" "$T/log4" t --close-on-success "--panel=a=sleep 9" --panel=b=x -- sh -c 'echo ran >> "$0"' "$T/kpane.args" </dev/null >/dev/null 2>&1
+[ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel=a=sleep 9 --panel=b=x|ran|panels|" ] && ok runner_opens_then_closes_panels || bad runner_opens_then_closes_panels "$(tr '\n' '|' < "$T/kpane.args")"
+: > "$T/kpane.args"; run_for 5 "$R/bin/stage-run" "$T/no/such/dir/r" "$T/log5" t --close-on-success --panel=a=x -- true </dev/null >/dev/null 2>&1
+[ "$(tr '\n' '|' < "$T/kpane.args")" = "panels --panel=a=x|panels|" ] && ok panels_closed_when_result_unsaved || bad panels_closed_when_result_unsaved "$(tr '\n' '|' < "$T/kpane.args")"
+: > "$T/kpane.args"; run_for 5 "$R/bin/stage-run" "$T/r6" "$T/log6" t --close-on-success -- true </dev/null >/dev/null 2>&1
+[ ! -s "$T/kpane.args" ] && ok no_panels_no_kpane_calls || bad no_panels_no_kpane_calls "$(cat "$T/kpane.args")"
+# kpane tab hands panels to the runner, and still prints the stage it started if kitty stops answering.
+in_kitty; export XDG_STATE_HOME=$T/state
+id=$("$ROOT/bin/kpane" tab --stage t --panel=-x=true --panel "b=c=d" -- true 2>"$T/err")
+launches=$(grep -c ' launch ' "$KLOG")
+[ "$id" = 9 ] && [ "$launches" = 1 ] && grep -q -- '--panel=-x=true --panel=b=c=d --' "$KLOG" && ok tab_gives_panels_to_runner || bad tab_gives_panels_to_runner "id=$id launches=$launches $(cat "$KLOG" "$T/err")"
+"$ROOT/bin/kpane" tab --stage t --panel "=x" -- true >/dev/null 2>&1; [ $? = 2 ] && ok kpane_panel_needs_title || bad kpane_panel_needs_title x
+B=$T/bin2; mkdir -p "$B"; sed 's|^\[ "\$2" = ls \] && cat "\$KLS"|[ "$2" = ls ] \&\& { n=$(cat "$T/lsn" 2>/dev/null); echo $((n+1)) > "$T/lsn"; [ "${n:-0}" -ge 1 ] \&\& exit 1; cat "$KLS"; }|' "$T/bin/kitten" > "$B/kitten"; chmod +x "$B/kitten"
+grep -q lsn "$B/kitten" || bad fake_kitten_patch "sed did not apply"
+printf '[{"id":1,"is_focused":true,"tabs":[{"id":1,"is_focused":true,"is_active":true,"windows":[{"id":7,"is_focused":false,"user_vars":{}}]}]}]' > "$T/ls-active.json"
+export T; rm -f "$T/lsn"; id=$(KLS=$T/ls-active.json PATH="$B:$PATH" "$ROOT/bin/kpane" tab --stage t2 --panel "a=sleep 9" -- true 2>"$T/err"); rc=$?
+[ "$rc" = 0 ] && [ "$id" = 9 ] && ok tab_id_survives_kitty_error || bad tab_id_survives_kitty_error "rc=$rc id=$id $(cat "$T/err")"
+out_kitty
+# stage: panel values are checked once, split at the first =, and passed as one argument.
+in_kitty; export XDG_STATE_HOME=$T/state
+for v in =x=y "x=" "=" ; do "$F/bin/stage" lint --panel "$v" -- true >/dev/null 2>&1; [ $? = 2 ] && ok "stage_rejects_panel_$v" || bad "stage_rejects_panel_$v" x; done
+: > "$T/kpane.args"; "$F/bin/stage" lint --keep --panel "-x=true" -- true 2>/dev/null
+grep -qx 'tab --stage lint --panel=-x=true -- true' "$T/kpane.args" && ok stage_panel_title_may_start_with_dash || bad stage_panel_title_may_start_with_dash "$(cat "$T/kpane.args")"
+# The printed tail drops keyboard-mode codes and leaves the text exactly.
+printf '\033[>1uhello \033[1mworld\033[0m\033[<u\n' > "$T/state/litterbox/stages/1-5.log"
+out=$("$F/bin/stage" lint -- true 2>/dev/null)
+[ "$out" = "hello world" ] && ok tail_strips_keyboard_mode || bad tail_strips_keyboard_mode "$(printf %s "$out" | od -c | head -3)"
+rm -f "$T/state/litterbox/stages/1-5.log"
 out_kitty
 done_tests

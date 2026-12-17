@@ -1,25 +1,37 @@
 #!/bin/bash
 # Runs one workflow stage inside its kitty tab (started by `kpane tab`).
-#   stage-run RESULT LOG NAME [--close-on-success] -- CMD...
-# Logs the output to LOG, writes the exit code to RESULT, colours the tab
-# through status.sh, then closes the tab (passed + --close-on-success) or holds it.
+#   stage-run RESULT LOG NAME [--close-on-success] [--panel=TITLE=CMD]... -- CMD...
+# Opens the panels beside itself, logs the output to LOG, writes the exit code to
+# RESULT, colours the tab through status.sh, then closes the tab (passed +
+# --close-on-success) or holds it. Its panels close on every way out.
 result=$1 log=$2 name=$3; shift 3
-close=0; [ "$1" = --close-on-success ] && { close=1; shift; }
-[ "$1" = -- ] && shift
+close=0 panels=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --close-on-success) close=1; shift ;;
+    --panel=*) panels+=("$1"); shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
 dir=$(cd "$(dirname "$0")/.." && pwd)
 export LITTERBOX_APP="Stage $name"
 hook() { "$dir/hooks/litterbox-hook" stage "$@"; }
 
-close_panels() { "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; }
+close_panels() { [ ${#panels[@]} = 0 ] || "$dir/bin/kpane" panels </dev/null >/dev/null 2>&1; }
 
 hup=
-trap 'hup=1' HUP TERM            # tab closed or replaced: record nothing
+trap 'hup=1; kill -TERM "$cmd" 2>/dev/null' HUP TERM   # tab closed or replaced: stop, record nothing
+[ ${#panels[@]} = 0 ] || "$dir/bin/kpane" panels "${panels[@]}" </dev/null >/dev/null 2>&1
 hook running </dev/null >/dev/null
-"$dir/lib/logged.py" "$log" "$@"
-rc=$?
+"$dir/lib/logged.py" "$log" "$@" <&0 & cmd=$!   # in the background, so a signal is handled at once
+wait "$cmd"; rc=$?
+while kill -0 "$cmd" 2>/dev/null; do wait "$cmd"; rc=$?; done
 [ -n "$hup" ] && { close_panels; exit 129; }
+trap 'close_panels; kill "$nap" 2>/dev/null; exit 129' HUP TERM   # from here on, a signal ends the stage
 if ! { printf '%s\n' "$rc" >"$result.tmp" && mv "$result.tmp" "$result"; }; then
   echo "stage: could not save the result to $result" >&2
+  close_panels
   exit "$rc"                     # closing the tab tells the waiter (exit 125)
 fi
 
@@ -31,5 +43,4 @@ else
   printf '{"cwd": "%s", "error": "%s failed (exit %s)"}' "$PWD" "$name" "$rc" | hook failed >/dev/null
   printf '\n[%s failed: exit %s] close this tab when done\n' "$name" "$rc"
 fi
-trap 'close_panels; exit' HUP TERM
-while :; do sleep 86400; done    # hold until the tab is closed
+while :; do sleep 86400 & nap=$!; wait "$nap"; done    # hold until the tab is closed

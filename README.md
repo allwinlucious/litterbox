@@ -137,11 +137,11 @@ stage --done                               # clear that title
 **Panels.** `--panel "TITLE=COMMAND"` opens something to watch beside the stage, such as a log or a diff. Repeat it for more:
 
 ```bash
-stage build --panel "log=tail -F build.log" --panel "changes=watch git diff --stat" -- make
+stage build --panel "log=tail -F build.log" --panel "changes=while git diff --stat; do sleep 2; clear; done" -- make
 stage plan --panel "plan=tail -F plan.md"      # beside the agent; `stage --done` closes it
 ```
 
-Panels open in the stage's own tab and close with it. They stay while a failed or `--keep` stage is open. A panel that can't start never changes the stage's exit code, and outside kitty panels are ignored.
+The title is everything before the first `=`, the command everything after it; neither may be empty. The command runs with `sh -c` in the stage's working folder, and its output stays on screen after it ends. Panels open in the stage's own tab just before its command starts, and close with it. They stay while a failed or `--keep` stage is open. A panel that can't start never changes the stage's exit code, and outside kitty panels are ignored.
 
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 

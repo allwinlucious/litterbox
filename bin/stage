@@ -31,7 +31,8 @@ while [ $# -gt 0 ]; do
   case $1 in
     --keep) close=''; shift ;;
     --timeout) [ $# -ge 2 ] || usage; timeout=$2; shift 2 ;;
-    --panel) case $2 in ?*=?*) panels+=(--panel "$2"); shift 2 ;; *) usage ;; esac ;;
+    --panel) [ $# -ge 2 ] && [ -n "${2%%=*}" ] && [ "${2%%=*}" != "$2" ] && [ -n "${2#*=}" ] || usage   # TITLE=COMMAND
+             panels+=("--panel=$2"); shift 2 ;;
     --) shift; break ;;
     *) usage ;;
   esac

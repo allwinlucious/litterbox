@@ -96,7 +96,7 @@ def repo_of(cwd):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else cwd
 
 
-def open_stage(me, name, cmd, cwd, close_on_success):
+def open_stage(me, name, cmd, cwd, close_on_success, panels=()):
     repo = repo_of(cwd)
     L = Layout()
     for w in owned_windows(L, me):               # replace this stage's previous tab
@@ -116,7 +116,8 @@ def open_stage(me, name, cmd, cwd, close_on_success):
     # are built there from KITTY_WINDOW_ID.
     runner = os.path.join(HERE, "bin", "stage-run")
     wrapped = ["sh", "-c", 'd=$1 r=$2; shift 2; exec "$r" "$d/$KITTY_PID-$KITTY_WINDOW_ID.exit" "$d/$KITTY_PID-$KITTY_WINDOW_ID.log" "$@"',
-               "sh", STAGES, runner, name] + (["--close-on-success"] if close_on_success else []) + ["--"] + cmd
+               "sh", STAGES, runner, name] + (["--close-on-success"] if close_on_success else []) + \
+              ["--panel=" + p for p in panels] + ["--"] + cmd   # the runner opens and closes its own panels
     wid = launch(kind="tab", tab_match="window_id:%d" % me, cwd=cwd, title=name,
                  tab_title="%s · %s" % (name, os.path.basename(repo.rstrip("/")) or repo),
                  user_vars=["%s=%s" % (OWNER_VAR, me), "%s=stage" % ROLE_VAR,
@@ -125,9 +126,12 @@ def open_stage(me, name, cmd, cwd, close_on_success):
     # --keep-focus keeps the user's tab in a focused OS window; in a background
     # OS window kitty may still switch tabs. Switch back without focusing it.
     if active_before is not None:
-        now = next((t["id"] for t in Layout().os_window_of(me)["tabs"] if t.get("is_active")), None)
-        if now != active_before:
-            kitten("action", "--match", "id:%d" % wid, "goto_tab", "-1", check=False)
+        try:                                     # the stage runs already: never lose its id over this
+            now = next((t["id"] for t in Layout().os_window_of(me)["tabs"] if t.get("is_active")), None)
+            if now != active_before:
+                kitten("action", "--match", "id:%d" % wid, "goto_tab", "-1", check=False)
+        except KittyError as e:
+            sys.stderr.write("kpane: could not check the focus: %s\n" % e)
     with open(stage_base(wid) + ".owner", "w") as f:   # the start time sets older results aside
         f.write("%d %.3f\n" % (me, started))
     return wid
@@ -202,6 +206,10 @@ def main():
     wt.add_argument("id", type=int)
     wt.add_argument("--timeout", type=float)
     a = p.parse_args()
+    for panel in getattr(a, "panel", []):
+        title, eq, cmd = panel.partition("=")
+        if not (title and eq and cmd):
+            die("kpane: a panel is TITLE=COMMAND, both not empty: %r" % panel, 2)
 
     if not os.environ.get("KITTY_LISTEN_ON") or not os.environ.get("KITTY_WINDOW_ID"):
         die("kpane: not inside kitty with remote control on", 3)
@@ -227,12 +235,7 @@ def main():
         if not cmd:
             die("kpane tab: give a command after --")
         cwd = os.path.abspath(a.cwd or os.getcwd())
-        wid = open_stage(me, a.stage, cmd, cwd, a.close_on_success)
-        if a.panel:
-            open_panels(wid, a.panel, cwd)
-            if wid not in Layout().windows:      # the stage ended before its panels were up
-                close_panels(wid)
-        print(wid)
+        print(open_stage(me, a.stage, cmd, cwd, a.close_on_success, a.panel))
     elif a.cmd == "panels":
         close_panels(me)
         open_panels(me, a.panel, os.getcwd())
