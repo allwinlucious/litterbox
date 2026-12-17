@@ -133,6 +133,14 @@ def send_text(wid, data):
     kitten("send-text", "--match", "id:%s" % wid, "--stdin", stdin=data)
 
 
+def side_column(layout, lead):
+    """The column beside a lead: its teammates and its helpers (not stage tabs), top to bottom."""
+    return [w["id"] for w in layout.tab_of(lead)["windows"]
+            if w.get("user_vars", {}).get("tmux_team_of") == str(lead)
+            or (w.get("user_vars", {}).get("helper_of") == str(lead)
+                and w.get("user_vars", {}).get("kpane_role") != "stage")]
+
+
 def equalize_column(window_ids, layout=None):
     """Give the stacked windows of one column equal heights (top to bottom)."""
     if len(window_ids) < 2:

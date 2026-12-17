@@ -18,7 +18,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
-from kittylib import KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text, state_dir  # noqa: E402
+from kittylib import KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text, side_column, state_dir  # noqa: E402
 
 VERSION = "tmux 3.4"
 SESSION = "kitty"
@@ -341,12 +341,12 @@ def cmd_split_window(args):
             bias = max(10, min(90, int(int(size) * 100 / max(total, 1))))
     fifo, cmd = runner_cmd(" ".join(pos))
     new = launch(next_to=target, location=location, cwd=cwd,
-                 keep_focus=True, env=vals.get("e", []), bias=bias,
+                 keep_focus=True, copy_env=True, env=vals.get("e", []), bias=bias,
                  user_vars=["%s=%s" % (TEAM_VAR, lead), "%s=%s" % (FIFO_VAR, fifo)], cmd=cmd)
     if "d" not in bools:
         kitten("focus-window", "--match", "id:%d" % new, check=False)
     if target != lead or column:
-        equalize_column(team_column(Layout(), lead))
+        equalize_column(side_column(Layout(), lead))
     if "P" in bools:
         print(render(last(vals, "F") or "#{session_name}:#{window_index}.#{pane_index}",
                      context(new, Layout())))
@@ -362,7 +362,7 @@ def cmd_new_window(args, session=None):
     if sess and sess != SESSION:
         uvars.append("%s=%s" % (SESSION_VAR, sess))
     fifo, cmd = runner_cmd(" ".join(pos))
-    new = launch(kind="tab", tab_match=here and "window_id:%d" % here, cwd=last(vals, "c") or os.getcwd(), keep_focus=True,
+    new = launch(kind="tab", tab_match=here and "window_id:%d" % here, cwd=last(vals, "c") or os.getcwd(), keep_focus=True, copy_env=True,
                  tab_title=name, env=vals.get("e", []), user_vars=uvars + ["%s=%s" % (FIFO_VAR, fifo)], cmd=cmd)
     if "d" not in bools and session is None:
         kitten("focus-window", "--match", "id:%d" % new, check=False)
@@ -480,7 +480,7 @@ def cmd_kill_pane(args):
         if v == lead or L.window(v).get("user_vars", {}).get(TEAM_VAR) is None:
             raise KittyError("refusing to close kitty window %d: it was not opened by tmux (kitty shim)" % v)
         kitten("close-window", "--match", "id:%d" % v)
-    equalize_column(team_column(Layout(), lead))
+    equalize_column(side_column(Layout(), lead))
 
 
 def cmd_kill_session(args):
@@ -562,7 +562,7 @@ def cmd_resize_pane(args):
 
 def cmd_select_layout(args):
     vals, _, pos = parse(args, "t", "EnopP")
-    equalize_column(team_column(Layout(), lead_window()))
+    equalize_column(side_column(Layout(), lead_window()))
 
 
 def cmd_show_options(args):

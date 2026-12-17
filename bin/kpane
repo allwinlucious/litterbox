@@ -26,7 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
-from kittylib import state_dir, KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text  # noqa: E402
+from kittylib import state_dir, KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text, side_column  # noqa: E402
 
 OWNER_VAR, ROLE_VAR = "helper_of", "kpane_role"
 STAGE_VAR, REPO_VAR = "kpane_stage", "kpane_repo"
@@ -65,7 +65,7 @@ def open_helper(me, cmd, title=None, hold=False, cwd=None, role="run", replace=N
     else:
         wid = launch(next_to=me, location="vsplit", cwd=cwd or os.getcwd(), title=title,
                      hold=hold, user_vars=["%s=%s" % (OWNER_VAR, me), "%s=%s" % (ROLE_VAR, role)], copy_env=True, cmd=cmd)
-    equalize_column([w["id"] for w in helpers(Layout(), me)])
+    equalize_column(side_column(Layout(), me))
     return wid
 
 
@@ -224,7 +224,7 @@ def main():
         ids = [w["id"] for w in owned_windows(L, me)] if a.all else [owned(L, me, i) for i in a.ids]
         for wid in ids:
             kitten("close-window", "--match", "id:%d" % wid, check=False)
-        equalize_column([w["id"] for w in helpers(Layout(), me)])
+        equalize_column(side_column(Layout(), me))
 
 
 if __name__ == "__main__":
