@@ -128,7 +128,7 @@ stage --done                               # clear that title
 
 | | In kitty | Anywhere else |
 |---|---|---|
-| Where it runs | Its own background tab, `review · <repo>`; your focus stays put | Inline |
+| Where it runs | Its own background tab, `review · <repo>`; your focus stays put (`--focus` brings the tab to the front) | Inline |
 | While running | Blue tab | — |
 | Passes | Tab closes (`--keep` keeps it) | Exit 0 |
 | Fails | Tab turns red and stays open | Its exit code |

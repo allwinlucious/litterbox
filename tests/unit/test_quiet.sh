@@ -66,5 +66,15 @@ for case in "claude claude yes no" "codex codex yes no" "cursor-agent cursor yes
   p=$(watcher); if [ -n "$p" ]; then kill "$p" 2>/dev/null; got=yes; else got=no; fi
   [ "$got" = "$4" ] && ok "hook_watcher_$2_tty_$3" || bad "hook_watcher_$2_tty_$3" "got=$got want=$4"
 done
+
+# Any agent run headless from a lead's window leaves that window alone: no state, no alert, no rules.
+for name in claude codex cursor-agent agy; do
+  agent=${name%-agent}; in_kitty; fake_ls running; : > "$KLOG"
+  printf '#!/bin/bash\necho {} | "%s" %s session-start\necho {} | "%s" %s running >/dev/null\necho {} | "%s" %s stop >/dev/null\n' \
+    "$HOOK" "$agent" "$HOOK" "$agent" "$HOOK" "$agent" > "$T/agents/$name"; chmod +x "$T/agents/$name"
+  out=$("$T/agents/$name" </dev/null 2>/dev/null)
+  [ ! -s "$KLOG" ] && ! grep -q 'running inside kitty' <<<"$out" && ok "headless_${agent}_leaves_window" ||
+    bad "headless_${agent}_leaves_window" "$(cat "$KLOG") $out"
+done
 out_kitty
 done_tests

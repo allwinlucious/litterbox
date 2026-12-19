@@ -12,7 +12,7 @@ the caller opened can be read, typed into or closed.
   kpane read ID [--lines N]              last N lines of a helper (default 60)
   kpane send ID TEXT [--enter]           type into one of your helpers
   kpane close ID... | --all
-  kpane tab --stage NAME [--close-on-success] [--cwd DIR] [--panel=TITLE=CMD]... -- CMD [ARGS...]
+  kpane tab --stage NAME [--close-on-success] [--focus] [--cwd DIR] [--panel=TITLE=CMD]... -- CMD [ARGS...]
                                          run a workflow stage in its own background tab
   kpane panels [--panel=TITLE=CMD]...    replace the panels beside you (none given: close them)
                                          (write --panel=TITLE=CMD with the =, so a title may start with -)
@@ -101,7 +101,7 @@ def repo_of(cwd):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else cwd
 
 
-def open_stage(me, name, cmd, cwd, close_on_success, panels=()):
+def open_stage(me, name, cmd, cwd, close_on_success, panels=(), focus=False):
     repo = repo_of(cwd)
     L = Layout()
     for w in owned_windows(L, me):               # replace this stage's previous tab
@@ -130,10 +130,10 @@ def open_stage(me, name, cmd, cwd, close_on_success, panels=()):
                  tab_title="%s · %s" % (name, os.path.basename(repo.rstrip("/")) or repo),
                  user_vars=["%s=%s" % (OWNER_VAR, me), "%s=stage" % ROLE_VAR,
                             "%s=%s" % (STAGE_VAR, name), "%s=%s" % (REPO_VAR, repo)],
-                 copy_env=True, cmd=wrapped)
+                 copy_env=True, cmd=wrapped, keep_focus=not focus)
     # --keep-focus keeps the user's tab in a focused OS window; in a background
     # OS window kitty may still switch tabs. Switch back without focusing it.
-    if active_before is not None:
+    if active_before is not None and not focus:
         try:                                     # the stage runs already: never lose its id over this
             now = next((t["id"] for t in Layout().os_window_of(me)["tabs"] if t.get("is_active")), None)
             if now != active_before:
@@ -205,6 +205,7 @@ def main():
     t = sub.add_parser("tab")
     t.add_argument("--stage", required=True)
     t.add_argument("--close-on-success", action="store_true")
+    t.add_argument("--focus", action="store_true", help="bring the stage's tab to the front")
     t.add_argument("--cwd")
     t.add_argument("--panel", action="append", default=[], metavar="TITLE=CMD", help="a panel; write --panel=TITLE=CMD when TITLE starts with -")
     t.add_argument("command", nargs=argparse.REMAINDER)
@@ -243,7 +244,7 @@ def main():
         if not cmd:
             die("kpane tab: give a command after --")
         cwd = os.path.abspath(a.cwd or os.getcwd())
-        print(open_stage(me, a.stage, cmd, cwd, a.close_on_success, a.panel))
+        print(open_stage(me, a.stage, cmd, cwd, a.close_on_success, a.panel, a.focus))
     elif a.cmd == "panels":
         try:
             close_panels(me)

@@ -122,20 +122,26 @@ alert() { # title body
 # their window when its screen stops changing (lib/quiet-watch; one per window).
 # Only for an agent on a terminal of its own: one run headless from a lead (a workflow)
 # shares the lead's window, and the lead's quiet screen means nothing about it.
-own_tty() { # the agent process's own terminal, or nothing
-  local pid=$PPID name t
-  case $agent in cursor) name='cursor-agent' ;; agy) name='agy' ;; *) return ;; esac
+# The agent process's own terminal: "none" when it has none (run headless), nothing
+# when the process can't be found.
+own_tty() {
+  local pid=$PPID name t cmd
+  case $agent in claude) name='claude' ;; codex) name='codex' ;; cursor) name='cursor-agent' ;; agy) name='agy' ;; *) return ;; esac
   while [ "${pid:-1}" -gt 1 ]; do
-    if ps -o command= -p "$pid" 2>/dev/null | grep -qE "(^|/)$name( |$)"; then
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    if grep -qE "(^|/)$name( |$)" <<<"$cmd"; then
+      [[ $cmd == *" app-server"* ]] && return   # Codex's shared daemon: not the agent's own process
       t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
-      case $t in '' | '?' | '??') ;; *) echo "/dev/$t" ;; esac
+      case $t in '' | '?' | '??') echo none ;; *) echo "/dev/$t" ;; esac
       return
     fi
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
   done
 }
 quiet_watch() {
+  case $agent in cursor | agy) ;; *) return ;; esac
   local tty; tty=$(own_tty)
+  [ "$tty" = none ] && return
   [ -n "$tty" ] || return
   LITTERBOX_TTY=$tty nohup "$dir/lib/quiet-watch" "$agent" "$W" </dev/null >/dev/null 2>&1 &
 }
@@ -168,6 +174,11 @@ kitty_work() {
       alert "$app · Failed in $project" "$(field '.error // .error_message // .message // .status')" ;;
   esac
 }
+
+# An agent run headless (no terminal of its own, e.g. a reviewer a workflow lead
+# starts) only inherited the lead's window: it has no window, so no state, no
+# alerts and no window rules.
+[ "$(own_tty)" = none ] && unset KITTY_WINDOW_ID KITTY_LISTEN_ON
 
 if in_kitty; then
   case $event in needs | stop | failed) TTY=${LITTERBOX_TTY:-$(agent_tty)} ;; esac   # before the hook's parent can go away

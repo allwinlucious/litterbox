@@ -138,6 +138,11 @@ in_kitty; export XDG_STATE_HOME=$T/state
 id=$("$ROOT/bin/kpane" tab --stage t --panel=-x=true --panel "b=c=d" -- true 2>"$T/err")
 launches=$(grep -c ' launch ' "$KLOG")
 [ "$id" = 9 ] && [ "$launches" = 1 ] && grep -q -- '--panel=-x=true --panel=b=c=d --' "$KLOG" && ok tab_gives_panels_to_runner || bad tab_gives_panels_to_runner "id=$id launches=$launches $(cat "$KLOG" "$T/err")"
+# A stage tab opens in the background; --focus brings it to the front.
+in_kitty; "$ROOT/bin/kpane" tab --stage t -- true >/dev/null 2>&1
+grep ' launch ' "$KLOG" | grep -q -- '--keep-focus' && ok tab_keeps_focus || bad tab_keeps_focus "$(grep ' launch ' "$KLOG")"
+in_kitty; "$ROOT/bin/kpane" tab --stage t --focus -- true >/dev/null 2>&1
+grep ' launch ' "$KLOG" | grep -vq -- '--keep-focus' && ! grep -q goto_tab "$KLOG" && ok tab_focus_brings_it_forward || bad tab_focus_brings_it_forward "$(cat "$KLOG")"
 "$ROOT/bin/kpane" tab --stage t --panel "=x" -- true >/dev/null 2>&1; [ $? = 2 ] && ok kpane_panel_needs_title || bad kpane_panel_needs_title x
 B=$T/bin2; mkdir -p "$B"; sed 's|^\[ "\$2" = ls \] && cat "\$KLS"|[ "$2" = ls ] \&\& { n=$(cat "$T/lsn" 2>/dev/null); echo $((n+1)) > "$T/lsn"; [ "${n:-0}" -ge 1 ] \&\& exit 1; cat "$KLS"; }|' "$T/bin/kitten" > "$B/kitten"; chmod +x "$B/kitten"
 grep -q lsn "$B/kitten" || bad fake_kitten_patch "sed did not apply"
