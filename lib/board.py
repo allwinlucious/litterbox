@@ -197,8 +197,8 @@ def find_key(obj, key):
     return None
 
 
-CURSOR_EVERY = 300
-_cursor = {"tried": 0.0, "busy": False}
+FETCH_EVERY = 300
+_fetching = {}
 
 
 def cursor_fetch():
@@ -228,42 +228,88 @@ def cursor_fetch():
                  "reset": int(spend["nextCycleStart"]) / 1000 if spend.get("nextCycleStart") else None, "at": time.time()}
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         return
+    save("cursor", saved)
+
+
+def save(cli, saved):
     d = os.path.join(STATE, "usage")
     os.makedirs(d, exist_ok=True)
-    tmp = os.path.join(d, ".cursor.json.%d" % os.getpid())
+    tmp = os.path.join(d, ".%s.json.%d" % (cli, os.getpid()))
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(saved, f)
-    os.replace(tmp, os.path.join(d, "cursor.json"))
+    os.replace(tmp, os.path.join(d, cli + ".json"))
 
 
-def _cursor_refresh():
-    try:
-        cursor_fetch()
-    finally:
-        _cursor["busy"] = False
-
-
-def cursor_usage(now, wait=False):
-    """[("mo", percent, reset, "$spent/$limit")] from the saved numbers; asks Cursor again every 5 minutes."""
-    path = os.path.join(STATE, "usage", "cursor.json")
+def saved(cli, fetch, now, wait):
+    """What fetch last saved for this CLI, asking again every 5 minutes (in the background unless wait)."""
+    path = os.path.join(STATE, "usage", cli + ".json")
+    st = _fetching.setdefault(cli, {"tried": 0.0, "busy": False})
     try:
         at = os.path.getmtime(path)
     except OSError:
         at = 0
-    if now - max(at, _cursor["tried"]) >= CURSOR_EVERY and not _cursor["busy"]:
-        _cursor["tried"] = now
+    if now - max(at, st["tried"]) >= FETCH_EVERY and not st["busy"]:
+        st["tried"] = now
         if wait:
-            cursor_fetch()
+            fetch()
         else:
-            _cursor["busy"] = True
-            threading.Thread(target=_cursor_refresh, daemon=True).start()
+            st["busy"] = True
+
+            def run():
+                try:
+                    fetch()
+                finally:
+                    st["busy"] = False
+            threading.Thread(target=run, daemon=True).start()
+    with open(path) as f:
+        return json.load(f)
+
+
+def cursor_usage(now, wait=False):
+    """[("mo", percent, reset, "$spent/$limit")] from the saved numbers; asks Cursor again every 5 minutes."""
     try:
-        with open(path) as f:
-            c = json.load(f)
+        c = saved("cursor", cursor_fetch, now, wait)
         label, pct, reset = window("mo", 100 * c["spent"] / c["limit"], c.get("reset"), now)
         return [(label, pct, reset, "$%d/$%d" % (c["spent"], c["limit"]))]
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
         return None
+
+
+AGY_GROUPS = {"gemini": "gem", "3p": "c+g"}       # bucket id prefix -> short name; 3p is Claude and GPT
+
+
+def agy_fetch():
+    """Save the quota used in each Antigravity model group, from `agy usage --json`."""
+    try:
+        r = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=60)
+        groups = []
+        for g in json.loads(r.stdout)["command"]["data"]["groups"]:
+            wins = []
+            for b in g.get("buckets", []):
+                if b.get("disabled") or not isinstance(b.get("remaining_fraction"), (int, float)):
+                    continue
+                wins.append({"label": {"weekly": "wk"}.get(b.get("window"), b.get("window", "?")),
+                             "used": 100 * (1 - b["remaining_fraction"]), "reset": b.get("reset_time")})
+            if wins:
+                prefix = str(g["buckets"][0].get("id", "")).split("-")[0]
+                groups.append({"name": AGY_GROUPS.get(prefix, prefix[:3]), "windows": wins})
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, IndexError):
+        return
+    if groups:
+        save("agy", {"groups": groups, "at": time.time()})
+
+
+def agy_usage(now, wait=False):
+    """[(cli label, windows)] per Antigravity model group, 5h first; [("agy", None)] when unknown."""
+    try:
+        out = []
+        for g in saved("agy", agy_fetch, now, wait)["groups"]:
+            wins = sorted((window(w["label"], w["used"], w.get("reset"), now) for w in g["windows"]),
+                          key=lambda w: w[0] != "5h")
+            out.append(("agy " + g["name"], wins))
+        return out or [("agy", None)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return [("agy", None)]
 
 
 def codex_usage(now):
@@ -395,8 +441,8 @@ def main():
             now = time.time()
             if data is None or now - read_at >= 2:
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
-                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once)),
-                         ("agy", None)]
+                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once))]
+                usage += agy_usage(now, wait=a.once)
                 data, read_at = (lead, rows, usage), now
             else:                                  # keep the clocks of running stages ticking
                 for r in data[1]:

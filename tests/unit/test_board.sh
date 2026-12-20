@@ -115,4 +115,26 @@ rm -f "$XDG_STATE_HOME/litterbox/usage/cursor.json" "$T/bin/security"
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'cursor +—' && ok cursor_without_login || bad cursor_without_login "$("$BOARD" --lead 7 --once | plain)"
 export LITTERBOX_CURSOR_API=http://127.0.0.1:9
 
+# Antigravity: `agy usage --json` (a fake agy) gives each model group's 5h and weekly quota left.
+cat > "$T/bin/agy" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "usage --json" ] || exit 1
+cat <<'J'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+ {"name":"Gemini Models","buckets":[
+  {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.0018,"reset_time":"2030-12-23T23:36:06Z"},
+  {"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2030-12-21T01:14:18Z"}]},
+ {"name":"Claude and GPT models","buckets":[
+  {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-12-24T19:31:46Z"},
+  {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}
+J
+EOF
+chmod +x "$T/bin/agy"
+ag=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
+grep -qE 'agy gem +5h .* 25%.*wk .*100%' <<<"$ag" && ok agy_gemini_quota || bad agy_gemini_quota "$ag"
+grep -qE 'agy c\+g +wk .*100%' <<<"$ag" && ! grep -qE 'agy c\+g .*5h' <<<"$ag" && ok agy_claude_gpt_quota_without_disabled || bad agy_claude_gpt_quota_without_disabled "$ag"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/agy"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'agy gem +5h .* 25%' && ok agy_cached_when_it_fails || bad agy_cached_when_it_fails "$("$BOARD" --lead 7 --once | plain)"
+rm -f "$T/bin/agy" "$XDG_STATE_HOME/litterbox/usage/agy.json"
+
 done_tests
