@@ -6,7 +6,8 @@
 Each stage's state comes from litterbox's hooks (agent_state) or, once it ended,
 from its exit file. The CLI and model come from the processes in its window.
 Usage: Codex from its session files, Claude Code from what litterbox-statusline
-saved. Cursor CLI and Antigravity keep no usage on disk: they show a dash.
+saved, Cursor CLI (team plans) from Cursor's server with the CLI's own login, every
+5 minutes. Antigravity keeps none: it shows a dash.
 Only ever reads.
 """
 import argparse
@@ -20,7 +21,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
+import urllib.request
 
 CLIS = ("claude", "codex", "cursor-agent", "agy")
 INTERPRETERS = ("node", "bun", "sh", "bash", "zsh", "python3")
@@ -194,6 +197,75 @@ def find_key(obj, key):
     return None
 
 
+CURSOR_EVERY = 300
+_cursor = {"tried": 0.0, "busy": False}
+
+
+def cursor_fetch():
+    """Save this month's Cursor spend and limit, asked of Cursor with the Cursor CLI's own
+    login from the macOS keychain. Saves the numbers only, never the login."""
+    try:
+        tok = subprocess.run(["security", "find-generic-password", "-s", "cursor-access-token", "-w"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if not tok:
+        return
+    base = os.environ.get("LITTERBOX_CURSOR_API", "https://api2.cursor.sh").rstrip("/") + "/aiserver.v1.DashboardService/"
+
+    def call(name, body):
+        req = urllib.request.Request(base + name, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json",
+                                              "Connect-Protocol-Version": "1"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r)
+    try:
+        me = call("GetMe", {})
+        spend = call("GetTeamSpend", {"teamId": me["teamId"], "userId": me["userId"]})
+        row = next(r for r in spend.get("teamMemberSpend", []) if r.get("userId") == me["userId"])
+        limit = row.get("effectivePerUserLimitDollars") or row.get("monthlyLimitDollars")
+        saved = {"spent": row.get("spendCents", 0) / 100, "limit": float(limit),
+                 "reset": int(spend["nextCycleStart"]) / 1000 if spend.get("nextCycleStart") else None, "at": time.time()}
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return
+    d = os.path.join(STATE, "usage")
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".cursor.json.%d" % os.getpid())
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(saved, f)
+    os.replace(tmp, os.path.join(d, "cursor.json"))
+
+
+def _cursor_refresh():
+    try:
+        cursor_fetch()
+    finally:
+        _cursor["busy"] = False
+
+
+def cursor_usage(now, wait=False):
+    """[("mo", percent, reset, "$spent/$limit")] from the saved numbers; asks Cursor again every 5 minutes."""
+    path = os.path.join(STATE, "usage", "cursor.json")
+    try:
+        at = os.path.getmtime(path)
+    except OSError:
+        at = 0
+    if now - max(at, _cursor["tried"]) >= CURSOR_EVERY and not _cursor["busy"]:
+        _cursor["tried"] = now
+        if wait:
+            cursor_fetch()
+        else:
+            _cursor["busy"] = True
+            threading.Thread(target=_cursor_refresh, daemon=True).start()
+    try:
+        with open(path) as f:
+            c = json.load(f)
+        label, pct, reset = window("mo", 100 * c["spent"] / c["limit"], c.get("reset"), now)
+        return [(label, pct, reset, "$%d/$%d" % (c["spent"], c["limit"]))]
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+        return None
+
+
 def codex_usage(now):
     home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     days = sorted(glob.glob(os.path.join(home, "sessions", "*", "*", "*")))[-3:]
@@ -288,12 +360,15 @@ def frame(lead, rows, usage, w, now, motion=True):
             none.append(cli)
             continue
         parts = []
-        for label, pct, reset in wins:
+        for win in wins:
+            label, pct, reset = win[:3]
             part = "%s %s %s%3d%%%s" % (DIM + label + OFF, gauge(pct), WARN if pct >= 80 else "", round(pct), OFF)
             if reset is not None:
                 part += " " + DIM + pad("↻" + clock(reset - now), 6) + OFF
+            if len(win) > 3:
+                part += " " + DIM + win[3] + OFF
             parts.append(part)
-        hot = any(p >= 80 for _, p, _ in wins)
+        hot = any(win[1] >= 80 for win in wins)
         line = pad(cli, 7) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
         if vis(line) <= inner:
             u.append(line)
@@ -320,7 +395,8 @@ def main():
             now = time.time()
             if data is None or now - read_at >= 2:
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
-                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", None), ("agy", None)]
+                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once)),
+                         ("agy", None)]
                 data, read_at = (lead, rows, usage), now
             else:                                  # keep the clocks of running stages ticking
                 for r in data[1]:

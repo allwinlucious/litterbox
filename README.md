@@ -45,7 +45,7 @@ Running several coding agents in one terminal gets messy fast. You can't tell wh
 - **Helpers that stay out of your way.** Agents open dev servers, test watchers and shells in one column beside themselves with `kpane`, read their output, and close them when finished. Your focus never moves.
 - **Images in the terminal.** Agents show screenshots and plots in a split with `kpane image`, using `kitten icat`.
 - **Workflow stages as tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
-- **An agents board.** `kpane board` opens a live board beside the lead. It shows each stage tab it started, with the CLI and model there, its state and how long it has run, plus each CLI's usage limits (Claude Code and Codex; Cursor and Antigravity keep none on disk).
+- **An agents board.** `kpane board` opens a live board beside the lead. It shows each stage tab it started, with the CLI and model there, its state and how long it has run, plus each CLI's usage limits (Claude Code, Codex, and Cursor on team plans; Antigravity reports none).
 - **Claude Code teammates as splits.** Agent-team teammates open as kitty splits beside the lead through a small tmux stand-in. You don't need tmux.
 - **House rules.** At session start, each agent learns how to behave in your terminal: never steal focus, never touch windows it didn't open, and never type into another agent's window.
 - **Invisible elsewhere.** Outside kitty the hooks do nothing, so the same config works over ssh, in other terminals and in CI.
@@ -157,11 +157,12 @@ The title is everything before the first `=`, the command everything after it; n
 ╭─ usage ───────────────────────────────────────────────────────────────╮
 │ claude  5h ▰▰▰▱▱  60% ↻35:37  7d ▰▰▱▱▱  32% ↻5d21                      │
 │ codex   5h ▰▰▰▰▱  83% ↻1h36   wk ▰▱▱▱▱  24% ↻6d10  ⚠                  │
-│ cursor  —    agy  —                                                   │
+│ cursor  mo ▰▰▰▰▰  92% ↻11d $1155/$1250                                │
+│ agy  —                                                                │
 ╰───────────────────────────────────────────────────────────────────────╯
 ```
 
-Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from its session files. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
+Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from its session files. Cursor's (team and Enterprise plans) is this month's spend against your limit, as `mo 92% $1155/$1250`: every 5 minutes the board asks Cursor, with the login the Cursor CLI saved in the macOS keychain, and saves only the numbers, in `usage/cursor.json` under the state folder, readable only by you. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
 
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 

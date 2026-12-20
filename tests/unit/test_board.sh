@@ -3,6 +3,7 @@
 . "$(dirname "$0")/lib.sh"
 BOARD=$ROOT/lib/board.py SL=$ROOT/hooks/litterbox-statusline
 export HOME=$T/home XDG_STATE_HOME=$T/state; unset CODEX_HOME; mkdir -p "$HOME"
+export LITTERBOX_CURSOR_API=http://127.0.0.1:9   # never the real Cursor, even where a real keychain exists
 plain() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
 in_kitty
 
@@ -81,5 +82,37 @@ sys.stdout.write(p.communicate(timeout=10)[0].decode("utf-8", "replace"))
 EOF
 live=$(cat "$T/live")
 [ "${live:0:8}" = $'\x1b[?1049h' ] && grep -q $'\x1b\\[?1049l' "$T/live" && ok live_uses_alternate_screen || bad live_uses_alternate_screen "$(head -c 40 "$T/live" | od -c | head -3)"
+
+# Cursor: the CLI's saved login (a fake keychain) and a fake Cursor server give this month's spend.
+cat > "$T/bin/security" <<'EOF'
+#!/bin/sh
+[ "$1" = find-generic-password ] && [ "$3" = cursor-access-token ] && echo tok-123
+EOF
+chmod +x "$T/bin/security"
+cat > "$T/cursor.py" <<'EOF'
+import http.server, json, sys
+R = {"GetMe": {"teamId": 5, "userId": 42},
+     "GetTeamSpend": {"teamMemberSpend": [{"userId": 42, "spendCents": 115522, "effectivePerUserLimitDollars": 1250}],
+                      "nextCycleStart": str((int(sys.argv[2]) + 864000) * 1000)}}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        ok = self.headers.get("Authorization") == "Bearer tok-123"
+        body = json.dumps(R.get(self.path.rsplit("/", 1)[-1], {}) if ok else {"error": "auth"}).encode()
+        self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+EOF
+python3 "$T/cursor.py" 18765 "$(date +%s)" & srv=$!; sleep 0.5
+export LITTERBOX_CURSOR_API=http://127.0.0.1:18765
+cur=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
+grep -qE 'cursor +mo .* 92% .*\$1155/\$1250' <<<"$cur" && ok cursor_spend || bad cursor_spend "$cur"
+[ "$(stat -c %a "$XDG_STATE_HOME/litterbox/usage/cursor.json" 2>/dev/null || stat -f %Lp "$XDG_STATE_HOME/litterbox/usage/cursor.json")" = 600 ] &&
+  ! grep -q tok-123 "$XDG_STATE_HOME/litterbox/usage/cursor.json" && ok cursor_cache_private || bad cursor_cache_private "$(ls -l "$XDG_STATE_HOME/litterbox/usage")"
+kill "$srv"; wait "$srv" 2>/dev/null
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'cursor +mo .* 92%' && ok cursor_cached_when_offline || bad cursor_cached_when_offline "$("$BOARD" --lead 7 --once | plain)"
+rm -f "$XDG_STATE_HOME/litterbox/usage/cursor.json" "$T/bin/security"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'cursor +—' && ok cursor_without_login || bad cursor_without_login "$("$BOARD" --lead 7 --once | plain)"
+export LITTERBOX_CURSOR_API=http://127.0.0.1:9
 
 done_tests
