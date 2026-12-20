@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.request
 
-CLIS = ("claude", "codex", "cursor-agent", "agy")
+CLIS = ("claude", "codex", "cursor-agent", "agy", "opencode")
 INTERPRETERS = ("node", "bun", "sh", "bash", "zsh", "python3")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "litterbox")
 
@@ -299,6 +299,29 @@ def agy_fetch():
         save("agy", {"groups": groups, "at": time.time()})
 
 
+def opencode_fetch():
+    """Save what OpenCode has spent this month (API keys have no limit to show), from `opencode stats`."""
+    t = time.localtime()
+    try:
+        r = subprocess.run(["opencode", "stats", "--days", str(t.tm_mday - 1), "--json"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        spent = float(json.loads(r.stdout)["cost"])
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return
+    nxt = time.mktime((t.tm_year + (t.tm_mon == 12), t.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1))
+    save("opencode", {"spent": spent, "limit": None, "reset": nxt, "at": time.time()})
+
+
+def opencode_usage(now, wait=False):
+    """[("mo", None, reset, "$spent")]: a spend, with no gauge."""
+    try:
+        c = saved("opencode", opencode_fetch, now, wait)
+        reset = c.get("reset")
+        return [("mo", None, reset if reset and reset > now else None, "$%.2f" % c["spent"])]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def agy_usage(now, wait=False):
     """[(cli label, windows)] per Antigravity model group, 5h first; [("agy", None)] when unknown."""
     try:
@@ -406,21 +429,27 @@ def frame(lead, rows, usage, w, now, motion=True):
             none.append(cli)
             continue
         parts = []
+        # Windows run short to long; once a longer one is full, the shorter ones don't matter.
+        full = [i for i, win in enumerate(wins) if win[1] is not None and round(win[1]) >= 100]
+        wins = wins[full[-1]:] if full else wins
         for win in wins:
             label, pct, reset = win[:3]
-            part = "%s %s %s%3d%%%s" % (DIM + label + OFF, gauge(pct), WARN if pct >= 80 else "", round(pct), OFF)
+            if pct is None:                       # a spend with no limit: no gauge
+                part = DIM + label + OFF
+            else:
+                part = "%s %s %s%3d%%%s" % (DIM + label + OFF, gauge(pct), WARN if pct >= 80 else "", round(pct), OFF)
             if reset is not None:
                 part += " " + DIM + pad("↻" + clock(reset - now), 6) + OFF
             if len(win) > 3:
                 part += " " + DIM + win[3] + OFF
             parts.append(part)
-        hot = any(win[1] >= 80 for win in wins)
-        line = pad(cli, 7) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
+        hot = any(win[1] is not None and win[1] >= 80 for win in wins)
+        line = pad(cli, 8) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
         if vis(line) <= inner:
             u.append(line)
         else:                                     # narrow: one window per line
             for k, part in enumerate(parts):
-                u.append(pad(cli if k == 0 else "", 7) + " " + part)
+                u.append(pad(cli if k == 0 else "", 8) + " " + part)
     if none:
         u.append(DIM + "    ".join(c + "  —" for c in none) + OFF)
     return out + box("usage", "", u, w, AGENT)
@@ -443,6 +472,7 @@ def main():
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
                 usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once))]
                 usage += agy_usage(now, wait=a.once)
+                usage.append(("opencode", opencode_usage(now, wait=a.once)))
                 data, read_at = (lead, rows, usage), now
             else:                                  # keep the clocks of running stages ticking
                 for r in data[1]:

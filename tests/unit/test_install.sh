@@ -6,6 +6,9 @@ setup_home() {
   unset CODEX_HOME; export HOME=$T/home XDG_CONFIG_HOME='' XDG_STATE_HOME='' KITTY_CONFIG_DIRECTORY='' SHELL=/bin/zsh PATH="$T/bin:/usr/bin:/bin"
   rm -rf "$HOME"; mkdir -p "$HOME/.claude" "$HOME/.config/kitty"
   for a in claude codex cursor-agent agy; do printf '#!/bin/sh\n' > "$T/bin/$a"; chmod +x "$T/bin/$a"; done
+  # OpenCode: logs what it was asked; `service get disabled` answers $OC_DISABLED
+  printf '#!/bin/sh\necho "$*" >> "%s/opencode.log"\n[ "$*" = "service get disabled" ] && echo "${OC_DISABLED:-false}"\nexit 0\n' "$T" > "$T/bin/opencode"
+  chmod +x "$T/bin/opencode"; rm -f "$T/opencode.log"
   printf '{\n  "env": {"X": "1"},\n  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other-stop"}]}]}\n}\n' > "$HOME/.claude/settings.json"
   printf 'font_size 13\n' > "$HOME/.config/kitty/kitty.conf"
   printf 'export FOO=1\n' > "$HOME/.zshrc"
@@ -35,8 +38,12 @@ grep -qx 'allow_remote_control socket-only' "$HOME/.config/kitty/kitty.conf" && 
   ok bin_links || bad bin_links "$(ls -l "$HOME/.local/bin" 2>&1)"
 compgen -G "$HOME/.claude/settings.json.bak-litterbox-*" >/dev/null && ok backup_made || bad backup_made "$(ls "$HOME/.claude")"
 
+OC=$HOME/.config/opencode/plugins/litterbox.js
+grep -qF "export { default } from \"$ROOT/hooks/opencode-plugin.js\"" "$OC" && grep -qx 'service set disabled true' "$T/opencode.log" &&
+  ok opencode_plugin_and_private_server || bad opencode_plugin_and_private_server "$(cat "$OC" "$T/opencode.log" 2>&1)"
 before=$(snapshot); "$INSTALL" >/dev/null 2>&1
 [ "$(snapshot)" = "$before" ] && ok idempotent || bad idempotent "second install changed files"
+[ "$(grep -c 'service set' "$T/opencode.log")" = 1 ] && ok opencode_service_set_once || bad opencode_service_set_once "$(cat "$T/opencode.log")"
 
 "$INSTALL" --uninstall >"$T/out" 2>&1; rc=$?
 [ "$rc" = 0 ] && [ "$(jq -S . "$C")" = "$(jq -S . "$T/claude.orig")" ] && ok uninstall_claude || bad uninstall_claude "rc=$rc $(cat "$C")"
@@ -45,6 +52,14 @@ before=$(snapshot); "$INSTALL" >/dev/null 2>&1
 cmp -s "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig" && cmp -s "$HOME/.zshrc" "$T/zshrc.orig" &&
   ok uninstall_restores_text || bad uninstall_restores_text "$(cat "$HOME/.config/kitty/kitty.conf" "$HOME/.zshrc")"
 [ ! -e "$HOME/.local/bin/kpane" ] && [ ! -e "$HOME/.local/bin/stage" ] && ok uninstall_links || bad uninstall_links x
+[ ! -e "$OC" ] && grep -qx 'service unset disabled' "$T/opencode.log" && ok uninstall_opencode || bad uninstall_opencode "$(ls "$(dirname "$OC")" 2>&1; cat "$T/opencode.log")"
+
+# OpenCode: the user's own litterbox.js and their own service setting are left alone
+setup_home; mkdir -p "$(dirname "$OC")"; echo 'export default {}' > "$OC"
+OC_DISABLED=true "$INSTALL" >"$T/out" 2>&1; rc=$?
+[ "$(cat "$OC")" = 'export default {}' ] && grep -q 'problem: OpenCode' "$T/out" && ok opencode_own_plugin_kept || bad opencode_own_plugin_kept "rc=$rc $(cat "$T/out")"
+rm "$OC"; OC_DISABLED=true "$INSTALL" >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+! grep -q 'service set\|service unset' "$T/opencode.log" && ok opencode_own_service_setting_kept || bad opencode_own_service_setting_kept "$(cat "$T/opencode.log")"
 
 # user already chose a different remote-control setup: leave kitty.conf alone
 setup_home; printf 'allow_remote_control yes\n' >> "$HOME/.config/kitty/kitty.conf"; cp "$HOME/.config/kitty/kitty.conf" "$T/kitty.orig"

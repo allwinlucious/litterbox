@@ -1,7 +1,8 @@
 #!/bin/bash
 # litterbox hook for coding agents running in kitty.
 #   litterbox-hook AGENT EVENT      (hook JSON on stdin)
-# AGENT: claude | codex | cursor | agy | stage
+# AGENT: claude | codex | cursor | agy | opencode | stage
+# (OpenCode has no hook files: hooks/opencode-plugin.js calls this from its events)
 # EVENT: session-start | running | needs | stop | failed | end
 # (for Cursor and Antigravity, "needs" also comes from lib/quiet-watch)
 #
@@ -19,7 +20,7 @@ in_kitty() { [ -n "$KITTY_WINDOW_ID" ] && [ -n "$KITTY_LISTEN_ON" ]; }
 
 case $agent in
   claude) app="Claude Code" ;; codex) app=Codex ;; cursor) app=Cursor ;;
-  agy) app=Antigravity ;; *) app=${LITTERBOX_APP:-$agent} ;;
+  agy) app=Antigravity ;; opencode) app=OpenCode ;; *) app=${LITTERBOX_APP:-$agent} ;;
 esac
 cwd=$(field '.cwd // .workspace_roots[0] // .workspacePaths[0]'); cwd=${cwd:-$PWD}
 project=$(basename "$cwd")
@@ -126,7 +127,7 @@ alert() { # title body
 # when the process can't be found.
 own_tty() {
   local pid=$PPID name t cmd
-  case $agent in claude) name='claude' ;; codex) name='codex' ;; cursor) name='cursor-agent' ;; agy) name='agy' ;; *) return ;; esac
+  case $agent in claude) name='claude' ;; codex) name='codex' ;; cursor) name='cursor-agent' ;; agy) name='agy' ;; opencode) name='opencode' ;; *) return ;; esac
   while [ "${pid:-1}" -gt 1 ]; do
     cmd=$(ps -o command= -p "$pid" 2>/dev/null)
     if grep -qE "(^|/)$name( |$)" <<<"$cmd"; then

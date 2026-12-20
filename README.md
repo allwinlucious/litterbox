@@ -5,7 +5,7 @@
 **Your coding agents, house-trained for [kitty](https://sw.kovidgoyal.net/kitty/).**
 
 Tab status, helper panes, workflow tabs and teammate splits for
-Claude Code, Codex, Cursor CLI and Antigravity, without giving up your focus.
+Claude Code, Codex, Cursor CLI, Antigravity and OpenCode, without giving up your focus.
 
 [![CI](https://github.com/allwinlucious/litterbox/actions/workflows/ci.yml/badge.svg)](https://github.com/allwinlucious/litterbox/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -45,27 +45,27 @@ Running several coding agents in one terminal gets messy fast. You can't tell wh
 - **Helpers that stay out of your way.** Agents open dev servers, test watchers and shells in one column beside themselves with `kpane`, read their output, and close them when finished. Your focus never moves.
 - **Images in the terminal.** Agents show screenshots and plots in a split with `kpane image`, using `kitten icat`.
 - **Workflow stages as tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
-- **An agents board.** `kpane board` opens a live board beside the lead. It shows each stage tab it started, with the CLI and model there, its state and how long it has run, plus each CLI's usage limits (Claude Code, Codex, Antigravity, and Cursor on team plans).
+- **An agents board.** `kpane board` opens a live board beside the lead. It shows each stage tab it started, with the CLI and model there, its state and how long it has run, plus each CLI's usage limits (Claude Code, Codex, Antigravity, Cursor on team plans, and OpenCode's spend).
 - **Claude Code teammates as splits.** Agent-team teammates open as kitty splits beside the lead through a small tmux stand-in. You don't need tmux.
 - **House rules.** At session start, each agent learns how to behave in your terminal: never steal focus, never touch windows it didn't open, and never type into another agent's window.
 - **Invisible elsewhere.** Outside kitty the hooks do nothing, so the same config works over ssh, in other terminals and in CI.
 
 ## Supported agents
 
-| | Claude Code | Codex | Cursor CLI | Antigravity |
-|---|:---:|:---:|:---:|:---:|
-| House rules at session start | ✅ | ✅ | ✅ | ✅ |
-| Running and done status, alerts | ✅ | ✅ | ✅ | ✅ |
-| Failed status | ✅ | — ¹ | ✅ | ✅ |
-| Needs-input status | ✅ | ✅ | — ¹ | — ¹ |
-| `kpane`, `stage`, images | ✅ | ✅ | ✅ | ✅ |
-| Teammates as splits | ✅ | — ² | — ² | — ² |
+| | Claude Code | Codex | Cursor CLI | Antigravity | OpenCode ³ |
+|---|:---:|:---:|:---:|:---:|:---:|
+| House rules at session start | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Running and done status, alerts | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Failed status | ✅ | — ¹ | ✅ | ✅ | ✅ |
+| Needs-input status | ✅ | ✅ | — ¹ | — ¹ | ✅ |
+| `kpane`, `stage`, images | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Teammates as splits | ✅ | — ² | — ² | — ² | — ² |
 
-<sub>¹ The agent has no hook event for it. ² Only Claude Code drives tmux for its teammates. Cursor CLI runs these hooks in interactive mode; `--print` and ACP sessions skip some of them.</sub>
+<sub>¹ The agent has no hook event for it. ² Only Claude Code drives tmux for its teammates. Cursor CLI runs these hooks in interactive mode; `--print` and ACP sessions skip some of them. ³ OpenCode has no hook files: install.sh adds a plugin (`~/.config/opencode/plugins/litterbox.js`) that passes its events to the same hook. A plugin runs in OpenCode's server, so install.sh also gives each OpenCode its own server, in its own window, instead of the shared background one (`opencode service set disabled true`; uninstall undoes it).</sub>
 
 ## Install
 
-**Requirements:** kitty 0.51 or later on macOS or Linux, with the `splits` layout enabled (helpers line up in a column when it is the tab's active layout); Python 3.7+ at `/usr/bin/python3`, `jq` and `git`; and at least one of `claude`, `codex`, `cursor-agent` or `agy`.
+**Requirements:** kitty 0.51 or later on macOS or Linux, with the `splits` layout enabled (helpers line up in a column when it is the tab's active layout); Python 3.7+ at `/usr/bin/python3`, `jq` and `git`; and at least one of `claude`, `codex`, `cursor-agent`, `agy` or `opencode`.
 
 ```bash
 git clone https://github.com/allwinlucious/litterbox ~/.local/share/litterbox
@@ -163,7 +163,7 @@ The title is everything before the first `=`, the command everything after it; n
 ╰───────────────────────────────────────────────────────────────────────╯
 ```
 
-Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from its session files. Cursor's (team and Enterprise plans) is this month's spend against your limit, as `mo 92% $1155/$1250`: every 5 minutes the board asks Cursor, with the login the Cursor CLI saved in the macOS keychain, and saves only the numbers, in `usage/cursor.json` under the state folder, readable only by you. Antigravity's comes from `agy usage --json`, also every 5 minutes, one line per model group (`gem` for Gemini, `c+g` for Claude and GPT), saved in `usage/agy.json`. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
+Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from its session files. Cursor's (team and Enterprise plans) is this month's spend against your limit, as `mo 92% $1155/$1250`: every 5 minutes the board asks Cursor, with the login the Cursor CLI saved in the macOS keychain, and saves only the numbers, in `usage/cursor.json` under the state folder, readable only by you. Antigravity's comes from `agy usage --json`, also every 5 minutes, one line per model group (`gem` for Gemini, `c+g` for Claude and GPT), saved in `usage/agy.json`; once a group's weekly window is full, its 5h window is left out, since it no longer matters. OpenCode's is what it has spent this month, from `opencode stats`, as `mo $1.20`, with no gauge: an API key has no limit to show. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
 
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 

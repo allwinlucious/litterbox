@@ -8,8 +8,9 @@ plain() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
 in_kitty
 
 # Agent processes the board can find under a window's pid: a fake codex with a model, under a shell.
-mkdir -p "$T/agents"; for a in codex claude; do printf '#!/bin/sh\nsleep 30\n' > "$T/agents/$a"; chmod +x "$T/agents/$a"; done
+mkdir -p "$T/agents"; for a in codex claude opencode; do printf '#!/bin/sh\nsleep 30\n' > "$T/agents/$a"; chmod +x "$T/agents/$a"; done
 sh -c '"$1/codex" -m gpt-test exec x; :' sh "$T/agents" & tree=$!
+sh -c '"$1/opencode" run -m google/gemini-test x; :' sh "$T/agents" & octree=$!
 sleep 1
 stages=$XDG_STATE_HOME/litterbox/stages; mkdir -p "$stages"
 echo 0 > "$stages/1-14.exit"; echo 1 > "$stages/1-15.exit"
@@ -17,9 +18,9 @@ win() { # id stage owner state role pid
   printf '{"id":%s,"pid":%s,"title":"%s","user_vars":{"helper_of":"%s","kpane_role":"%s","kpane_stage":"%s"%s}}' \
     "$1" "${6:-999999}" "$2" "$3" "${5:-stage}" "$2" "${4:+,\"agent_state\":\"$4\"}"
 }
-printf '[{"id":1,"tabs":[{"windows":[%s,%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]}]}]' \
+printf '[{"id":1,"tabs":[{"windows":[%s,%s]},{"windows":[%s]},{"windows":[%s,%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]}]}]' \
   "$(win 7 "" "" running lead)" "$(win 12 plan 7 "" panel)" "$(win 11 'build·A' 7 running stage "$tree")" \
-  "$(win 13 'review·A' 7 needs)" "$(win 14 grill 7)" "$(win 15 'test·A' 7)" "$(win 16 'build·B' 9 running)" > "$KLS"
+  "$(win 13 'review·A' 7 needs)" "$(win 17 'review·B' 7 running stage "$octree")" "$(win 14 grill 7)" "$(win 15 'test·A' 7)" "$(win 16 'build·B' 9 running)" > "$KLS"
 
 # Usage: a Codex session file and what the status line saved for Claude.
 mkdir -p "$HOME/.codex/sessions/2026/12/20"
@@ -33,6 +34,7 @@ out=$(COLUMNS=100 "$BOARD" --lead 7 --once 2>&1 | plain)
 row() { grep -E "$1" <<<"$out"; }
 row 'build·A +codex gpt-test +.* working' >/dev/null && ok stage_working_with_cli_and_model || bad stage_working_with_cli_and_model "$out"
 row 'review·A .* needs you' >/dev/null && ok stage_needs_you || bad stage_needs_you "$out"
+row 'review·B +opencode google/g' >/dev/null && ok stage_runs_opencode || bad stage_runs_opencode "$out"
 row 'grill .* done' >/dev/null && ok stage_done_from_exit_file || bad stage_done_from_exit_file "$out"
 row 'test·A .* failed' >/dev/null && ok stage_failed_from_exit_file || bad stage_failed_from_exit_file "$out"
 ! row 'build·B|plan' >/dev/null && ok only_the_leads_stages || bad only_the_leads_stages "$out"
@@ -43,7 +45,7 @@ row 'codex .*5h .* 83%.*wk .* 22%' >/dev/null && ok codex_usage || bad codex_usa
 row 'cursor +—' >/dev/null && row 'agy +—' >/dev/null && ok no_usage_is_a_dash || bad no_usage_is_a_dash "$out"
 grep -q $'\x1b\\[38;2;252;165;165m▰' <(COLUMNS=100 "$BOARD" --lead 7 --once) && ok over_80_is_red || bad over_80_is_red "$out"
 stop_tree() { local p; for p in $(pgrep -P "$1"); do stop_tree "$p"; done; kill "$1" 2>/dev/null; }   # by pid, children first
-stop_tree "$tree"
+stop_tree "$tree"; stop_tree "$octree"
 
 # Narrow panel: nothing wider than the window.
 narrow=$(COLUMNS=50 "$BOARD" --lead 7 --once | plain)
@@ -131,10 +133,22 @@ J
 EOF
 chmod +x "$T/bin/agy"
 ag=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
-grep -qE 'agy gem +5h .* 25%.*wk .*100%' <<<"$ag" && ok agy_gemini_quota || bad agy_gemini_quota "$ag"
+grep -qE 'agy gem +wk .*100%' <<<"$ag" && ! grep -qE 'agy gem .*5h' <<<"$ag" && ok agy_full_week_hides_5h || bad agy_full_week_hides_5h "$ag"
+grep -qE 'claude .*5h .*7d' <<<"$out" && ok shorter_full_window_keeps_longer || bad shorter_full_window_keeps_longer "$out"
 grep -qE 'agy c\+g +wk .*100%' <<<"$ag" && ! grep -qE 'agy c\+g .*5h' <<<"$ag" && ok agy_claude_gpt_quota_without_disabled || bad agy_claude_gpt_quota_without_disabled "$ag"
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/agy"
-COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'agy gem +5h .* 25%' && ok agy_cached_when_it_fails || bad agy_cached_when_it_fails "$("$BOARD" --lead 7 --once | plain)"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'agy gem +wk .*100%' && ok agy_cached_when_it_fails || bad agy_cached_when_it_fails "$("$BOARD" --lead 7 --once | plain)"
 rm -f "$T/bin/agy" "$XDG_STATE_HOME/litterbox/usage/agy.json"
+
+# OpenCode: this month's spend from `opencode stats` (a fake opencode), with no gauge.
+cat > "$T/bin/opencode" <<'OC'
+#!/bin/sh
+[ "$1 $2 $4" = "stats --days --json" ] && echo '{"range":{},"cost":0.04627}'
+OC
+chmod +x "$T/bin/opencode"
+oc=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
+grep -qE 'opencode +mo .*[$]0[.]05' <<<"$oc" && ! grep -qE 'opencode .*▰' <<<"$oc" && ok opencode_spend || bad opencode_spend "$oc"
+rm -f "$T/bin/opencode" "$XDG_STATE_HOME/litterbox/usage/opencode.json"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'opencode +—' && ok opencode_without_stats || bad opencode_without_stats "$("$BOARD" --lead 7 --once | plain)"
 
 done_tests

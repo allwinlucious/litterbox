@@ -1,4 +1,4 @@
-"""Install or remove litterbox for Claude Code, Codex, Cursor CLI and Antigravity.
+"""Install or remove litterbox for Claude Code, Codex, Cursor CLI, Antigravity and OpenCode.
 
 Run through ../install.sh. Every change is marked so --uninstall removes only
 what this script added: hook commands end in "litterbox-hook AGENT EVENT",
@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -47,7 +48,13 @@ AGENTS = {
     "agy": dict(name="Antigravity", bins=["agy"], dirs=["~/.gemini/antigravity-cli"],
                 path=lambda: os.path.join(HOME, ".gemini", "config", "hooks.json"), style="agy",
                 events={"SessionStart": "session-start", "PreInvocation": "running", "Stop": "stop"}),
+    # OpenCode has no hook files: a plugin feeds its events to the hook (hooks/opencode-plugin.js).
+    "opencode": dict(name="OpenCode", bins=["opencode"], dirs=[], style="plugin",
+                     path=lambda: os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"),
+                                               "opencode", "plugins", "litterbox.js")),
 }
+PLUGIN = os.path.join(ROOT, "hooks", "opencode-plugin.js")
+STUB_MARK = "// litterbox: written by install.sh, removed by install.sh --uninstall"
 
 
 class Skip(Exception):
@@ -228,7 +235,50 @@ def check_shape(style, data):
         raise Skip("its \"hooks\" value isn't an object")
 
 
+def opencode_plugin(run, spec, install):
+    """A two-line plugin that loads litterbox's, and OpenCode's server in the agent's own
+    window instead of a shared background one (which can't know the window)."""
+    path, old = spec["path"](), read(spec["path"]())
+    stub = "%s\nexport { default } from %s\n" % (STUB_MARK, json.dumps(PLUGIN))
+    ours = old is not None and old.startswith(STUB_MARK)
+    if old is not None and not ours:
+        run.problems.append("%s: left %s alone: it isn't litterbox's" % (spec["name"], path))
+        return
+    if install:
+        run.say("%s: %s" % (spec["name"], ("added the plugin " + path) if run.write(path, stub, old)
+                             else "plugin already up to date in " + path))
+    elif ours and run.remove(path):
+        run.say("%s: removed the plugin %s" % (spec["name"], path))
+    marker = os.path.join(os.path.dirname(CREATED), "opencode-service-off")
+    if install and not os.path.exists(marker):
+        if opencode("service", "get", "disabled") == "true":
+            return                                # the user's own setting: not ours to undo
+        if run.dry or opencode("service", "set", "disabled", "true") is not None:
+            if not run.dry:
+                os.makedirs(os.path.dirname(marker), exist_ok=True)
+                open(marker, "w").close()
+            run.say("%s: each OpenCode now runs its own server, in its own window" % spec["name"])
+            run.notes.append("OpenCode: stop its shared background server once with `opencode service stop`")
+        else:
+            run.problems.append("%s: couldn't run `opencode service set disabled true`" % spec["name"])
+    elif not install and os.path.exists(marker):
+        if run.dry or opencode("service", "unset", "disabled") is not None:
+            if not run.dry:
+                os.remove(marker)
+            run.say("%s: OpenCode's shared background server is allowed again" % spec["name"])
+
+
+def opencode(*args):
+    try:
+        r = subprocess.run(["opencode", *args], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
 def agent_hooks(run, agent, spec, install):
+    if spec["style"] == "plugin":
+        return opencode_plugin(run, spec, install)
     path = spec["path"]()
     old = read(path)
     try:
