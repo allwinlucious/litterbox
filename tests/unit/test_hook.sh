@@ -8,6 +8,7 @@ out=$(echo '{"cwd":"/x/proj"}' | "$HOOK" claude session-start)
 echo "$out" | grep -q '^# You are running inside kitty' && echo "$out" | grep -q 'kitty window `7`' &&
   echo "$out" | grep -q "$ROOT/bin/kpane run" && echo "$out" | grep -q 'Agent-team teammates' &&
   ok claude_session_text || bad claude_session_text "$(echo "$out" | head -3)"
+echo "$out" | grep -q 'shut it down' && ok claude_told_to_shut_down_done_teammates || bad claude_told_to_shut_down_done_teammates "$(echo "$out" | grep -i team)"
 out=$(echo '{}' | "$HOOK" codex session-start)
 echo "$out" | grep -q '^# You are running inside kitty' && ! echo "$out" | grep -q 'Agent-team' &&
   ok codex_session_text || bad codex_session_text "$(echo "$out" | head -3)"

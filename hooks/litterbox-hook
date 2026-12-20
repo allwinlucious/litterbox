@@ -57,7 +57,7 @@ rules() {
   local kpane; kpane=$(printf '%q' "$dir/bin/kpane")
   [ "$(readlink -f "$(command -v kpane)" 2>/dev/null)" = "$(readlink -f "$dir/bin/kpane")" ] && kpane=kpane
   replace_all "$text" KPANE "$kpane"; echo
-  [ "$agent" = claude ] && printf '%s\n' "- Agent-team teammates open as split panes on their own (a tmux stand-in maps them to kitty windows). Don't arrange them by hand."
+  [ "$agent" = claude ] && printf '%s\n' "- Agent-team teammates open as split panes on their own (a tmux stand-in maps them to kitty windows). Don't arrange them by hand. When a teammate has finished and you have no more work for it, shut it down (send it a shutdown request): its split closes when it exits, and an idle one stays open forever."
 }
 
 session_start() {
