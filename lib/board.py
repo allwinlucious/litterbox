@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""litterbox board: the stage tabs a lead opened, live, and each agent CLI's usage.
+
+  board.py --lead WINDOW [--once]      (kpane board opens it beside you)
+
+Each stage's state comes from litterbox's hooks (agent_state) or, once it ended,
+from its exit file. The CLI and model come from the processes in its window.
+Usage: Codex from its session files, Claude Code from what litterbox-statusline
+saved. Cursor CLI and Antigravity keep no usage on disk: they show a dash.
+Only ever reads.
+"""
+import argparse
+import calendar
+import glob
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+CLIS = ("claude", "codex", "cursor-agent", "agy")
+INTERPRETERS = ("node", "bun", "sh", "bash", "zsh", "python3")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "litterbox")
+
+
+def rgb(h):
+    return "\x1b[38;2;%d;%d;%dm" % tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+MAIN, AGENT, OK, AMBER, WARN, DIM, FAINT = map(rgb, ("#7dd3fc", "#c4b5fd", "#86efac", "#fcd34d", "#fca5a5",
+                                                     "#6b7280", "#3f4654"))
+B, OFF = "\x1b[1m", "\x1b[0m"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def vis(s):
+    return len(ANSI.sub("", s))
+
+
+def pad(s, n):
+    return s + " " * max(n - vis(s), 0)
+
+
+def cut(s, n):
+    """Clip plain text to n columns."""
+    return s if len(s) <= n else s[:max(n - 1, 0)] + "…"
+
+
+def clean(s):
+    return re.sub(r"[\x00-\x1f\x7f]", "", str(s))
+
+
+def clock(s):
+    s = max(int(s), 0)
+    if s >= 86400:
+        return "%dd%02d" % (s // 86400, s % 86400 // 3600)
+    return "%d:%02d" % (s // 60, s % 60) if s < 3600 else "%dh%02d" % (s // 3600, s % 3600 // 60)
+
+
+# ------------------------------------------------------------------ data
+
+def kitty_ls():
+    try:
+        r = subprocess.run(["kitten", "@", "ls"], capture_output=True, text=True, timeout=10)
+        return json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def processes():
+    """pid -> (ppid, argv words)"""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    procs = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            procs[int(parts[0])] = (int(parts[1]), (parts[2] if len(parts) > 2 else "").split())
+    return procs
+
+
+def agent_in(pid, procs):
+    """(cli, model) of the first agent CLI at or below pid, or ("", "")."""
+    kids = {}
+    for p, (pp, _) in procs.items():
+        kids.setdefault(pp, []).append(p)
+    todo, seen = [pid], set()
+    while todo:
+        p = todo.pop(0)
+        if p in seen or p not in procs and p != pid:
+            continue
+        seen.add(p)
+        words = procs.get(p, (0, []))[1]
+        if words and os.path.basename(words[0]) in INTERPRETERS:   # node /path/codex ..., sh /path/agy ...
+            words = words[1:]
+        if words and os.path.basename(words[0]) in CLIS:
+            model = ""
+            for i, w in enumerate(words):
+                if w in ("-m", "--model") and i + 1 < len(words):
+                    model = words[i + 1]
+                elif w.startswith("--model="):
+                    model = w.split("=", 1)[1]
+            return os.path.basename(words[0]), model
+        todo += sorted(kids.get(p, []))
+    return "", ""
+
+
+class Stages:
+    """Remembers when each stage was first seen, where the system can't say when it started."""
+
+    def __init__(self):
+        self.first = {}
+
+    def read(self, ls, lead, procs, now):
+        pid = os.environ.get("KITTY_PID", "")
+        lead_row, rows = None, []
+        for osw in ls:
+            for tab in osw.get("tabs", []):
+                for w in tab.get("windows", []):
+                    v = w.get("user_vars", {})
+                    if w.get("id") == lead:
+                        cli, model = agent_in(w.get("pid", 0), procs)
+                        lead_row = dict(cli=cli, model=model, state=v.get("agent_state", ""))
+                    if v.get("helper_of") != str(lead) or v.get("kpane_role") != "stage":
+                        continue
+                    base = os.path.join(STATE, "stages", "%s-%s" % (pid, w["id"]))
+                    start = self.first.setdefault(w["id"], now)
+                    try:
+                        st = os.stat(base + ".log")
+                        start = getattr(st, "st_birthtime", start)
+                    except OSError:
+                        pass
+                    end = None
+                    try:
+                        with open(base + ".exit") as f:
+                            state = "done" if f.read().strip() == "0" else "failed"
+                        end = os.path.getmtime(base + ".exit")
+                    except OSError:
+                        state = {"needs": "needs", "failed": "failed"}.get(v.get("agent_state"), "working")
+                    cli, model = agent_in(w.get("pid", 0), procs)
+                    rows.append(dict(id=w["id"], name=clean(v.get("kpane_stage") or w.get("title", "")), cli=cli,
+                                     model=clean(model), state=state, secs=(end or now) - start))
+        rows.sort(key=lambda r: r["id"])
+        return lead_row, rows
+
+
+def when(x):
+    """A reset time as epoch seconds: a number (seconds or ms) or an ISO string."""
+    if isinstance(x, (int, float)):
+        return x / 1000 if x > 1e11 else x
+    try:
+        return calendar.timegm(time.strptime(str(x)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def window(label, pct, reset, now):
+    reset = when(reset) if reset is not None else None
+    if reset is not None and reset <= now:      # the window has reset since this was saved
+        return (label, 0.0, None)
+    return (label, float(pct), reset)
+
+
+def claude_usage(now):
+    try:
+        with open(os.path.join(STATE, "usage", "claude.json")) as f:
+            rl = json.load(f)
+        out = []
+        for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
+            w = rl.get(key) or {}
+            if isinstance(w.get("used_percentage"), (int, float)):
+                out.append(window(label, w["used_percentage"], w.get("resets_at"), now))
+        return out or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def find_key(obj, key):
+    if isinstance(obj, dict):
+        if key in obj:
+            return obj[key]
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for x in obj:
+            r = find_key(x, key)
+            if r is not None:
+                return r
+    return None
+
+
+def codex_usage(now):
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    days = sorted(glob.glob(os.path.join(home, "sessions", "*", "*", "*")))[-3:]
+    files = sorted((f for d in days for f in glob.glob(os.path.join(d, "*.jsonl"))), key=os.path.getmtime)
+    for path in reversed(files[-5:]):
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 512 * 1024))
+                lines = f.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                rl = find_key(json.loads(line), "rate_limits")
+            except ValueError:
+                continue
+            out = []
+            for key in ("primary", "secondary"):
+                w = (rl or {}).get(key) or {}
+                if isinstance(w.get("used_percent"), (int, float)):
+                    mins = w.get("window_minutes") or 0
+                    label = {300: "5h", 10080: "wk"}.get(mins, "%dh" % (mins // 60) if mins else key[:4])
+                    out.append(window(label, w["used_percent"], w.get("resets_at"), now))
+            if out:
+                return out
+    return None
+
+
+# ------------------------------------------------------------------ drawing
+
+def box(title, right, lines, w, color):
+    top = color + "╭─ " + OFF + B + title + OFF + " " + color
+    right = " " + right + " " if right else ""
+    out = [top + "─" * max(w - vis(top) - vis(right) - 1, 1) + OFF + DIM + right + OFF + color + "╮" + OFF]
+    for line in lines:
+        out.append(color + "│ " + OFF + pad(line, w - 4) + color + " │" + OFF)
+    out.append(color + "╰" + "─" * (w - 2) + "╯" + OFF)
+    return out
+
+
+def rail(n, now, live):
+    if n <= 0:
+        return ""
+    if not live:
+        return FAINT + "─" * n + OFF
+    cells, color = ["─"] * n, [FAINT] * n
+    step = int(now / 0.11)
+    for k in range(0, n, 12):                    # a packet every 12 cells, moving out to the agent
+        p = (k + step) % n
+        cells[(p - 1) % n], color[(p - 1) % n] = "•", MAIN
+        cells[p], color[p] = "●", B + MAIN
+    return "".join(c + x + OFF for c, x in zip(color, cells))
+
+
+def gauge(pct, cells=5):
+    full = min(round(pct / 100 * cells), cells)
+    return (WARN if pct >= 80 else MAIN) + "▰" * full + FAINT + "▱" * (cells - full) + OFF
+
+
+def frame(lead, rows, usage, w, now, motion=True):
+    inner = w - 4
+    spin = "◐◓◑◒"[int(now / 0.15) % 4] if motion else "◐"
+    pulse = math.sin(now * 5) > 0 or not motion
+    who = lambda r: (r["cli"] + " " + r["model"]).strip() or "-"
+    lines = []
+    if lead:
+        lines.append(cut(MAIN + "◆" + OFF + " lead  " + DIM + who(lead) + OFF, 999))
+    wide = inner >= 58
+    for i, r in enumerate(rows):
+        live = r["state"] == "working"
+        mark = {"working": MAIN + spin, "needs": (B + AMBER if pulse else AMBER) + "●", "done": OK + "✓",
+                "failed": WARN + "✗"}[r["state"]] + OFF
+        word = {"working": MAIN + "working", "needs": (B + AMBER if pulse else DIM + AMBER) + "needs you",
+                "done": OK + "done", "failed": WARN + "failed"}[r["state"]] + OFF
+        name_w = 14 if inner >= 70 else 9
+        cols = " " + pad(B + cut(r["name"], name_w) + OFF, name_w + 1)
+        if wide:
+            cols += pad(DIM + cut(who(r), 18) + OFF, 19)
+        cols += mark + " " + pad(word, 10) + DIM + "%6s" % clock(r["secs"]) + OFF
+        elbow = "└" if i == len(rows) - 1 else "├"
+        lines.append(FAINT + " " + elbow + OFF + rail(inner - 2 - vis(cols), now + i * 0.37, live and motion) + cols)
+    if not rows:
+        lines.append(DIM + "  no agents yet" + OFF)
+    out = box("agents", "", lines, w, MAIN)
+
+    u, none = [], []
+    for cli, wins in usage:
+        if not wins:
+            none.append(cli)
+            continue
+        parts = []
+        for label, pct, reset in wins:
+            part = "%s %s %s%3d%%%s" % (DIM + label + OFF, gauge(pct), WARN if pct >= 80 else "", round(pct), OFF)
+            if reset is not None:
+                part += " " + DIM + pad("↻" + clock(reset - now), 6) + OFF
+            parts.append(part)
+        hot = any(p >= 80 for _, p, _ in wins)
+        line = pad(cli, 7) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
+        if vis(line) <= inner:
+            u.append(line)
+        else:                                     # narrow: one window per line
+            for k, part in enumerate(parts):
+                u.append(pad(cli if k == 0 else "", 7) + " " + part)
+    if none:
+        u.append(DIM + "    ".join(c + "  —" for c in none) + OFF)
+    return out + box("usage", "", u, w, AGENT)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="board", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--lead", type=int, required=True)
+    p.add_argument("--once", action="store_true", help="draw once, without moving parts, and exit")
+    a = p.parse_args()
+    stages = Stages()
+    data, read_at = None, 0.0
+    if not a.once:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        sys.stdout.write("\x1b[?25l")
+    try:
+        while True:
+            now = time.time()
+            if data is None or now - read_at >= 2:
+                lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
+                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", None), ("agy", None)]
+                data, read_at = (lead, rows, usage), now
+            else:                                  # keep the clocks of running stages ticking
+                for r in data[1]:
+                    if r["state"] in ("working", "needs"):
+                        r["secs"] += 0.11
+            size = shutil.get_terminal_size((80, 24))
+            w = max(min(size.columns, 100), 30)
+            text = frame(*data, w, now, motion=not a.once)
+            if a.once:
+                print("\n".join(text))
+                return 0
+            sys.stdout.write("\x1b[H" + "\x1b[K\n".join(text[:size.lines]) + "\x1b[K\x1b[J")
+            sys.stdout.flush()
+            time.sleep(0.11)
+    finally:
+        if not a.once:
+            sys.stdout.write("\x1b[?25h\n")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyboardInterrupt, BrokenPipeError):
+        sys.exit(0)

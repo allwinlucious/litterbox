@@ -1,0 +1,11 @@
+#!/bin/bash
+# Claude Code status line from litterbox: shows the 5-hour and 7-day usage
+# ("5h 48% · 7d 15%") and saves it for the board (lib/board.py).
+# Claude Code sends the session as JSON on stdin; without rate limits it prints nothing.
+rl=$(jq -c '.rate_limits | objects' 2>/dev/null) || exit 0
+[ -n "$rl" ] || exit 0
+d=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/usage
+mkdir -p "$d" && printf '%s\n' "$rl" > "$d/claude.json.$$" && mv -f "$d/claude.json.$$" "$d/claude.json"
+jq -r '[(.five_hour.used_percentage | numbers | "5h \(round)%"), (.seven_day.used_percentage | numbers | "7d \(round)%")]
+       | join(" · ")' <<<"$rl" 2>/dev/null
+exit 0

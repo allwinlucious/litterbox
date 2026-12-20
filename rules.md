@@ -20,6 +20,7 @@ KPANE run -- zsh -lc 'npm run build && npm start'    # pipes and && need a shell
 KPANE shell                                          # an interactive shell for the user
 KPANE image shot.png chart.png                       # show images (kitten icat); reuses one viewer
 KPANE ls                                             # your helpers: id, role, title, command
+KPANE board                                          # a live board of your stage tabs and CLI usage
 KPANE read <id> --lines 80                           # read a helper's output
 KPANE send <id> 'q' --enter                          # type into one of YOUR helpers
 KPANE close <id> | --all

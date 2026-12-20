@@ -1,0 +1,74 @@
+#!/bin/bash
+# Unit tests for lib/board.py (the agents board) and hooks/litterbox-statusline.
+. "$(dirname "$0")/lib.sh"
+BOARD=$ROOT/lib/board.py SL=$ROOT/hooks/litterbox-statusline
+export HOME=$T/home XDG_STATE_HOME=$T/state; unset CODEX_HOME; mkdir -p "$HOME"
+plain() { sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
+in_kitty
+
+# Agent processes the board can find under a window's pid: a fake codex with a model, under a shell.
+mkdir -p "$T/agents"; for a in codex claude; do printf '#!/bin/sh\nsleep 30\n' > "$T/agents/$a"; chmod +x "$T/agents/$a"; done
+sh -c '"$1/codex" -m gpt-test exec x; :' sh "$T/agents" & tree=$!
+sleep 1
+stages=$XDG_STATE_HOME/litterbox/stages; mkdir -p "$stages"
+echo 0 > "$stages/1-14.exit"; echo 1 > "$stages/1-15.exit"
+win() { # id stage owner state role pid
+  printf '{"id":%s,"pid":%s,"title":"%s","user_vars":{"helper_of":"%s","kpane_role":"%s","kpane_stage":"%s"%s}}' \
+    "$1" "${6:-999999}" "$2" "$3" "${5:-stage}" "$2" "${4:+,\"agent_state\":\"$4\"}"
+}
+printf '[{"id":1,"tabs":[{"windows":[%s,%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]},{"windows":[%s]}]}]' \
+  "$(win 7 "" "" running lead)" "$(win 12 plan 7 "" panel)" "$(win 11 'build·A' 7 running stage "$tree")" \
+  "$(win 13 'review·A' 7 needs)" "$(win 14 grill 7)" "$(win 15 'test·A' 7)" "$(win 16 'build·B' 9 running)" > "$KLS"
+
+# Usage: a Codex session file and what the status line saved for Claude.
+mkdir -p "$HOME/.codex/sessions/2026/12/20"
+future=$(( $(date +%s) + 3600 ))
+printf '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":83.0,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":22.0,"window_minutes":10080,"resets_at":%s}}}}\n' \
+  "$future" "$future" > "$HOME/.codex/sessions/2026/12/20/rollout-x.jsonl"
+printf '{"rate_limits":{"five_hour":{"used_percentage":48,"resets_at":%s},"seven_day":{"used_percentage":15.4,"resets_at":%s}}}' \
+  "$future" "$future" | "$SL" > "$T/sl.out"
+
+out=$(COLUMNS=100 "$BOARD" --lead 7 --once 2>&1 | plain)
+row() { grep -E "$1" <<<"$out"; }
+row 'build·A +codex gpt-test +.* working' >/dev/null && ok stage_working_with_cli_and_model || bad stage_working_with_cli_and_model "$out"
+row 'review·A .* needs you' >/dev/null && ok stage_needs_you || bad stage_needs_you "$out"
+row 'grill .* done' >/dev/null && ok stage_done_from_exit_file || bad stage_done_from_exit_file "$out"
+row 'test·A .* failed' >/dev/null && ok stage_failed_from_exit_file || bad stage_failed_from_exit_file "$out"
+! row 'build·B|plan' >/dev/null && ok only_the_leads_stages || bad only_the_leads_stages "$out"
+[ "$(row 'build·A|review·A|grill|test·A' | sed -E 's/.*(build·A|review·A|grill|test·A).*/\1/' | tr '\n' ' ')" = "build·A review·A grill test·A " ] &&
+  ok stages_in_order || bad stages_in_order "$out"
+row 'claude .*5h .* 48%.*7d .* 15%' >/dev/null && ok claude_usage || bad claude_usage "$out"
+row 'codex .*5h .* 83%.*wk .* 22%' >/dev/null && ok codex_usage || bad codex_usage "$out"
+row 'cursor +—' >/dev/null && row 'agy +—' >/dev/null && ok no_usage_is_a_dash || bad no_usage_is_a_dash "$out"
+grep -q $'\x1b\\[38;2;252;165;165m▰' <(COLUMNS=100 "$BOARD" --lead 7 --once) && ok over_80_is_red || bad over_80_is_red "$out"
+stop_tree() { local p; for p in $(pgrep -P "$1"); do stop_tree "$p"; done; kill "$1" 2>/dev/null; }   # by pid, children first
+stop_tree "$tree"
+
+# Narrow panel: nothing wider than the window.
+narrow=$(COLUMNS=50 "$BOARD" --lead 7 --once | plain)
+long=$(python3 -c 'import sys; print(max(len(l) for l in sys.stdin.read().split("\n")))' <<<"$narrow")
+[ "$long" -le 50 ] && grep -q 'review·A' <<<"$narrow" && ok fits_narrow_panel || bad fits_narrow_panel "width $long: $narrow"
+
+# A reset that has passed counts as 0%.
+printf '{"rate_limits":{"five_hour":{"used_percentage":90,"resets_at":1000}}}' | "$SL" >/dev/null
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'claude .*5h .*  0%' && ok passed_reset_is_zero || bad passed_reset_is_zero "$("$BOARD" --lead 7 --once | plain)"
+
+printf '[{"id":1,"tabs":[{"windows":[%s]}]}]' "$(win 7 "" "" "" lead)" > "$KLS"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -q 'no agents yet' && ok no_stages_yet || bad no_stages_yet "$("$BOARD" --lead 7 --once | plain)"
+rm -rf "$HOME/.codex" "$XDG_STATE_HOME/litterbox/usage"
+COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'claude +—' && ok no_usage_files || bad no_usage_files "$("$BOARD" --lead 7 --once 2>&1 | plain)"
+"$BOARD" --once >/dev/null 2>&1; [ $? = 2 ] && ok needs_lead || bad needs_lead "rc=$?"
+
+# The status line: prints the two windows, saves them; anything else prints nothing and exits 0.
+[ "$(cat "$T/sl.out")" = "5h 48% · 7d 15%" ] && ok statusline_prints || bad statusline_prints "$(cat "$T/sl.out")"
+printf '{"model":{"id":"x"}}' | "$SL" > "$T/sl2"; rc=$?
+[ $rc = 0 ] && [ ! -s "$T/sl2" ] && ok statusline_without_limits || bad statusline_without_limits "rc=$rc $(cat "$T/sl2")"
+printf 'not json' | "$SL" > "$T/sl3"; rc=$?
+[ $rc = 0 ] && [ ! -s "$T/sl3" ] && ok statusline_bad_input || bad statusline_bad_input "rc=$rc"
+
+# kpane board opens the board beside the caller, once: a second call replaces it.
+fake_ls ""; : > "$KLOG"
+"$ROOT/bin/kpane" board >/dev/null 2>&1
+grep -q 'launch.*kpane_role=board.*board.py --lead 7' "$KLOG" && ok kpane_board_opens || bad kpane_board_opens "$(cat "$KLOG")"
+
+done_tests

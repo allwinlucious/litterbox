@@ -45,6 +45,7 @@ Running several coding agents in one terminal gets messy fast. You can't tell wh
 - **Helpers that stay out of your way.** Agents open dev servers, test watchers and shells in one column beside themselves with `kpane`, read their output, and close them when finished. Your focus never moves.
 - **Images in the terminal.** Agents show screenshots and plots in a split with `kpane image`, using `kitten icat`.
 - **Workflow stages as tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
+- **An agents board.** `kpane board` opens a live board beside the lead. It shows each stage tab it started, with the CLI and model there, its state and how long it has run, plus each CLI's usage limits (Claude Code and Codex; Cursor and Antigravity keep none on disk).
 - **Claude Code teammates as splits.** Agent-team teammates open as kitty splits beside the lead through a small tmux stand-in. You don't need tmux.
 - **House rules.** At session start, each agent learns how to behave in your terminal: never steal focus, never touch windows it didn't open, and never type into another agent's window.
 - **Invisible elsewhere.** Outside kitty the hooks do nothing, so the same config works over ssh, in other terminals and in CI.
@@ -111,6 +112,7 @@ kpane run --title "dev server" -- npm run dev   # helper split beside the agent
 kpane run --hold -- npm test                    # keep the output after it exits
 kpane shell                                     # a shell for you
 kpane image shot.png                            # show images
+kpane board                                     # the agents board: stages and usage
 kpane ls                                        # list your helpers
 kpane read <id> --lines 80                      # read a helper's output
 kpane close <id> | --all
@@ -143,6 +145,24 @@ stage plan --panel "plan=tail -F plan.md"      # beside the agent; `stage --done
 
 The title is everything before the first `=`, the command everything after it; neither may be empty. The command runs with `sh -c` in the stage's working folder, and its output stays on screen after it ends. Panels open in the stage's own tab just before its command starts, and close with it. They stay while a failed or `--keep` stage is open. A panel that can't start never changes the stage's exit code, and outside kitty panels are ignored.
 
+**The board.** `kpane board` opens one window beside the agent that lists the stage tabs it started:
+
+```text
+╭─ agents ──────────────────────────────────────────────────────────────╮
+│ ◆ lead  claude                                                        │
+│  ├•●──────────•●───── build·A        codex gpt-6.2-sol  ◐ working  12:06 │
+│  ├─────────────────── review·A       claude sonnet      ● needs you  3:14 │
+│  └─────────────────── test·A         -                  ✗ failed     0:20 │
+╰───────────────────────────────────────────────────────────────────────╯
+╭─ usage ───────────────────────────────────────────────────────────────╮
+│ claude  5h ▰▰▰▱▱  60% ↻35:37  7d ▰▰▱▱▱  32% ↻5d21                      │
+│ codex   5h ▰▰▰▰▱  83% ↻1h36   wk ▰▱▱▱▱  24% ↻6d10  ⚠                  │
+│ cursor  —    agy  —                                                   │
+╰───────────────────────────────────────────────────────────────────────╯
+```
+
+Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from its session files. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
+
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 
 **Tip:** list your stages in the skill's frontmatter, as in `metadata: {stages: "plan build review test docs lint push pr ci"}`.
@@ -170,6 +190,8 @@ With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code 
 | `rules.md` | The house rules agents get at session start |
 | `bin/kpane` | Helper windows and stage tabs |
 | `bin/stage`, `bin/stage-run` | Workflow stages: a tab in kitty, inline elsewhere |
+| `lib/board.py` | The agents board (`kpane board`) |
+| `hooks/litterbox-statusline` | Claude Code status line: shows usage and saves it for the board |
 | `tmux-shim/` | The tmux stand-in for Claude Code teammates |
 | `shell/init.sh` | Starts `claude` with the stand-in |
 | `lib/install.py` | The installer |

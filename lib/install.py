@@ -17,6 +17,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOOK = os.path.join(ROOT, "hooks", "litterbox-hook")
+STATUSLINE = os.path.join(ROOT, "hooks", "litterbox-statusline")   # Claude Code: saves usage for the board
 BEGIN, END = "# >>> litterbox >>>", "# <<< litterbox <<<"
 HOME = os.path.expanduser("~")
 EVENTS = ("session-start", "running", "needs", "stop", "failed", "end")
@@ -237,6 +238,15 @@ def agent_hooks(run, agent, spec, install):
             raise Skip("it isn't plain JSON (%s)" % e)
         check_shape(spec["style"], data)
         removed = strip_hooks(spec["style"], data)
+        if agent == "claude":
+            line = data.get("statusLine")
+            if isinstance(line, dict) and str(line.get("command", "")).endswith("litterbox-statusline"):
+                del data["statusLine"]
+                removed = True
+            if install and "statusLine" not in data:
+                data["statusLine"] = {"type": "command", "command": shlex.quote(STATUSLINE)}
+            elif install and data.get("statusLine") != {"type": "command", "command": shlex.quote(STATUSLINE)}:
+                run.notes.append("%s: kept your own status line, so the board shows no Claude usage" % spec["name"])
         if install:
             add_hooks(agent, spec, data)
         elif not removed:

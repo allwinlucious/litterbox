@@ -171,4 +171,13 @@ setup_home; "$INSTALL" --agents codex >/dev/null 2>&1
 rm "$HOME/.codex/hooks.json"; printf '{}\n' > "$HOME/.codex/hooks.json"
 "$INSTALL" --agents codex >/dev/null 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
 [ "$(jq -c . "$HOME/.codex/hooks.json" 2>&1)" = '{}' ] && ok replaced_file_kept || bad replaced_file_kept "$(ls -la "$HOME/.codex" 2>&1)"
+# Claude Code gets litterbox's status line (usage for the board) unless it already has one
+setup_home; "$INSTALL" --agents claude >/dev/null 2>&1
+jq -e --arg c "$ROOT/hooks/litterbox-statusline" '.statusLine.command == $c and .statusLine.type == "command"' "$HOME/.claude/settings.json" >/dev/null &&
+  ok statusline_added || bad statusline_added "$(cat "$HOME/.claude/settings.json")"
+"$INSTALL" --uninstall >/dev/null 2>&1
+jq -e 'has("statusLine") | not' "$HOME/.claude/settings.json" >/dev/null && ok statusline_removed || bad statusline_removed "$(cat "$HOME/.claude/settings.json")"
+setup_home; jq '.statusLine = {"type": "command", "command": "my-line"}' "$C" > "$T/c" && cp "$T/c" "$C"
+"$INSTALL" --agents claude >"$T/out" 2>&1; "$INSTALL" --uninstall >/dev/null 2>&1
+jq -e '.statusLine.command == "my-line"' "$C" >/dev/null && grep -q 'status line' "$T/out" && ok own_statusline_kept || bad own_statusline_kept "$(cat "$C" "$T/out")"
 done_tests

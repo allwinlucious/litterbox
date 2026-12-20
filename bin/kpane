@@ -9,6 +9,7 @@ the caller opened can be read, typed into or closed.
   kpane shell [--title T]
   kpane image FILE_OR_URL [...]          show images (kitten icat); reuses one viewer
   kpane ls                               list your helpers
+  kpane board                            the agents board: your stage tabs and each CLI's usage
   kpane read ID [--lines N]              last N lines of a helper (default 60)
   kpane send ID TEXT [--enter]           type into one of your helpers
   kpane close ID... | --all
@@ -211,6 +212,7 @@ def main():
     t.add_argument("command", nargs=argparse.REMAINDER)
     pn = sub.add_parser("panels")
     pn.add_argument("--panel", action="append", default=[], metavar="TITLE=CMD", help="a panel; write --panel=TITLE=CMD when TITLE starts with -")
+    sub.add_parser("board", help="the agents board beside you: your stage tabs and each CLI's usage")
     wt = sub.add_parser("wait")
     wt.add_argument("id", type=int)
     wt.add_argument("--timeout", type=float)
@@ -251,6 +253,9 @@ def main():
         except KittyError as e:
             die("kpane: could not close the panels: %s" % e)
         open_panels(me, a.panel, os.getcwd())
+    elif a.cmd == "board":
+        old = role_window(Layout(), me, "board")
+        print(open_helper(me, [os.path.join(HERE, "lib", "board.py"), "--lead", str(me)], "agents", role="board", replace=old))
     elif a.cmd == "wait":
         sys.exit(wait_stage(me, a.id, a.timeout))
     elif a.cmd == "ls":

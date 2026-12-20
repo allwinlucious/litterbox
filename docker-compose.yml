@@ -3,4 +3,4 @@ services:
     build: .
     network_mode: none
     volumes: [".:/src"]
-    command: bash -c "tests/run.sh && shellcheck -S warning install.sh bin/stage bin/stage-run hooks/litterbox-hook lib/quiet-watch shell/init.sh tests/run.sh tests/unit/*.sh tests/live/*.sh && python3 -m py_compile bin/kpane tmux-shim/tmux tmux-shim/pane-runner lib/*.py"
+    command: bash -c "tests/run.sh && shellcheck -S warning install.sh bin/stage bin/stage-run hooks/litterbox-hook hooks/litterbox-statusline lib/quiet-watch shell/init.sh tests/run.sh tests/unit/*.sh tests/live/*.sh && python3 -m py_compile bin/kpane tmux-shim/tmux tmux-shim/pane-runner lib/*.py"
