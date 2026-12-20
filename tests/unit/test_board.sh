@@ -71,4 +71,15 @@ fake_ls ""; : > "$KLOG"
 "$ROOT/bin/kpane" board >/dev/null 2>&1
 grep -q 'launch.*kpane_role=board.*board.py --lead 7' "$KLOG" && ok kpane_board_opens || bad kpane_board_opens "$(cat "$KLOG")"
 
+# Live, it draws on the alternate screen (no scrollback for old frames to pile up in) and leaves it on exit.
+fake_ls ""
+python3 - "$BOARD" > "$T/live" <<'EOF'
+import os, signal, subprocess, sys, time
+p = subprocess.Popen([sys.argv[1], "--lead", "7"], stdout=subprocess.PIPE)
+time.sleep(1.5); p.send_signal(signal.SIGTERM)
+sys.stdout.write(p.communicate(timeout=10)[0].decode("utf-8", "replace"))
+EOF
+live=$(cat "$T/live")
+[ "${live:0:8}" = $'\x1b[?1049h' ] && grep -q $'\x1b\\[?1049l' "$T/live" && ok live_uses_alternate_screen || bad live_uses_alternate_screen "$(head -c 40 "$T/live" | od -c | head -3)"
+
 done_tests

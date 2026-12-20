@@ -311,10 +311,10 @@ def main():
     p.add_argument("--once", action="store_true", help="draw once, without moving parts, and exit")
     a = p.parse_args()
     stages = Stages()
-    data, read_at = None, 0.0
+    data, read_at, drawn_size = None, 0.0, None
     if not a.once:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-        sys.stdout.write("\x1b[?25l")
+        sys.stdout.write("\x1b[?1049h\x1b[?25l")   # the alternate screen: no scrollback for old frames to pile up in
     try:
         while True:
             now = time.time()
@@ -332,12 +332,15 @@ def main():
             if a.once:
                 print("\n".join(text))
                 return 0
-            sys.stdout.write("\x1b[H" + "\x1b[K\n".join(text[:size.lines]) + "\x1b[K\x1b[J")
+            clear = "\x1b[2J" if size != drawn_size else ""      # resized: start from a blank screen
+            drawn_size = size
+            sys.stdout.write(clear + "\x1b[H" + "\x1b[K\n".join(text[:size.lines]) + "\x1b[K\x1b[J")
             sys.stdout.flush()
             time.sleep(0.11)
     finally:
         if not a.once:
-            sys.stdout.write("\x1b[?25h\n")
+            sys.stdout.write("\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
 
 
 if __name__ == "__main__":
