@@ -155,5 +155,26 @@ grep -qE 'oc google +mo .*[$]0[.]05' <<<"$oc" && grep -qE 'oc muse +mo .*[$]0[.]
   ok opencode_spend_per_provider || bad opencode_spend_per_provider "$oc"
 rm -f "$T/bin/opencode" "$XDG_STATE_HOME/litterbox/usage/opencode.json"
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'opencode +—' && ok opencode_without_stats || bad opencode_without_stats "$("$BOARD" --lead 7 --once | plain)"
-
+# Codex accounts: ~/.codex and each ~/.codex-NAME with a login, each asked through its app-server (a fake codex).
+cat > "$T/bin/codex" <<'CX'
+#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:] != ["app-server"]:
+    sys.exit(1)
+home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+used = json.load(open(os.path.join(home, "limits.json")))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "account/rateLimits/read":
+        print(json.dumps({"id": m["id"], "result": {"rateLimits": {
+            "primary": {"usedPercent": used[0], "windowDurationMins": 300, "resetsAt": 2000000000},
+            "secondary": {"usedPercent": used[1], "windowDurationMins": 10080, "resetsAt": 2000000000}}}}), flush=True)
+CX
+chmod +x "$T/bin/codex"
+mkdir -p "$HOME/.codex" "$HOME/.codex-2" "$HOME/.codex-nologin"
+echo '[100, 86]' > "$HOME/.codex/limits.json"; echo '[12, 40]' > "$HOME/.codex-2/limits.json"; touch "$HOME/.codex-2/auth.json"
+cx=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
+grep -qE '^│ codex +5h .*100%.*wk .*86%' <<<"$cx" && grep -qE '^│ codex 2 +5h .* 12%.*wk .* 40%' <<<"$cx" && ! grep -q 'nologin' <<<"$cx" &&
+  ok codex_line_per_account || bad codex_line_per_account "$cx"
+rm -rf "$T/bin/codex" "$HOME/.codex-2" "$HOME/.codex-nologin" "$HOME/.codex" "$XDG_STATE_HOME"/litterbox/usage/codex*.json
 done_tests

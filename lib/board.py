@@ -18,6 +18,7 @@ import math
 import os
 import re
 import shutil
+import select
 import signal
 import subprocess
 import sys
@@ -240,7 +241,7 @@ def save(cli, saved):
     os.replace(tmp, os.path.join(d, cli + ".json"))
 
 
-def saved(cli, fetch, now, wait):
+def saved(cli, fetch, now, wait, every=None):
     """What fetch last saved for this CLI, asking again every 5 minutes (in the background unless wait)."""
     path = os.path.join(STATE, "usage", cli + ".json")
     st = _fetching.setdefault(cli, {"tried": 0.0, "busy": False})
@@ -248,7 +249,7 @@ def saved(cli, fetch, now, wait):
         at = os.path.getmtime(path)
     except OSError:
         at = 0
-    if now - max(at, st["tried"]) >= FETCH_EVERY and not st["busy"]:
+    if now - max(at, st["tried"]) >= (every or FETCH_EVERY) and not st["busy"]:
         st["tried"] = now
         if wait:
             fetch()
@@ -345,6 +346,73 @@ def agy_usage(now, wait=False):
         return out or [("agy", None)]
     except (OSError, ValueError, KeyError, TypeError):
         return [("agy", None)]
+
+
+def codex_accounts():
+    """[(name, home)]: ~/.codex, then each ~/.codex-NAME that has a login of its own."""
+    out = [("codex", os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))]
+    for d in sorted(glob.glob(os.path.expanduser("~/.codex-*"))):
+        if os.path.isdir(d) and os.path.exists(os.path.join(d, "auth.json")):
+            out.append((os.path.basename(d)[1:], d))
+    return out
+
+
+def codex_fetch(name, home):
+    """Save this account's 5h and weekly use, asked of Codex's app-server for that account."""
+    try:
+        p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, CODEX_HOME=home),
+                             start_new_session=True)
+    except OSError:
+        return
+    try:
+        for msg in ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "litterbox", "version": "1"}}},
+                    {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}):
+            p.stdin.write(json.dumps(dict(msg, jsonrpc="2.0")) + "\n")
+        p.stdin.flush()
+        end = time.time() + 20
+        while time.time() < end:
+            if not select.select([p.stdout], [], [], 0.5)[0]:
+                continue
+            line = p.stdout.readline()
+            if not line:
+                return
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("id") == 2:
+                rl, wins = (d.get("result") or {}).get("rateLimits") or {}, []
+                for key in ("primary", "secondary"):
+                    w = rl.get(key) or {}
+                    if isinstance(w.get("usedPercent"), (int, float)):
+                        mins = w.get("windowDurationMins") or 0
+                        wins.append({"label": {300: "5h", 10080: "wk"}.get(mins, "%dh" % (mins // 60)),
+                                     "used": w["usedPercent"], "reset": w.get("resetsAt")})
+                if wins:
+                    save(name, {"windows": wins, "at": time.time()})
+                return
+    except (OSError, ValueError):
+        return
+    finally:
+        p.kill()
+        p.wait()
+
+
+def codex_lines(now, wait=False):
+    """[(label, windows)], one line per Codex account; asks each account every 2 minutes. With one
+    account whose app-server can't be asked, the newest session file is the fallback."""
+    out = []
+    for name, home in codex_accounts():
+        try:
+            c = saved(name, lambda n=name, h=home: codex_fetch(n, h), now, wait, every=120)
+            wins = [window(w["label"], w["used"], w.get("reset"), now) for w in c["windows"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            wins = None
+        out.append((name.replace("-", " ", 1), wins))
+    if len(out) == 1 and not out[0][1]:
+        out = [("codex", codex_usage(now))]
+    return out
 
 
 def codex_usage(now):
@@ -482,7 +550,7 @@ def main():
             now = time.time()
             if data is None or now - read_at >= 2:
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
-                usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once))]
+                usage = [("claude", claude_usage(now))] + codex_lines(now, wait=a.once) + [("cursor", cursor_usage(now, wait=a.once))]
                 usage += agy_usage(now, wait=a.once)
                 usage += opencode_usage(now, wait=a.once)
                 data, read_at = (lead, rows, usage), now
