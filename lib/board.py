@@ -299,27 +299,39 @@ def agy_fetch():
         save("agy", {"groups": groups, "at": time.time()})
 
 
+OPENCODE_NAMES = {"meta": "muse"}               # provider id -> what the board calls it
+
+
 def opencode_fetch():
-    """Save what OpenCode has spent this month (API keys have no limit to show), from `opencode stats`."""
+    """Save what OpenCode spent this month on each signed-in provider (API keys have no limit
+    to show), from `opencode auth list` and `opencode stats`."""
     t = time.localtime()
+
+    def ask(*args):
+        r = subprocess.run(["opencode", *args], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout)
     try:
-        r = subprocess.run(["opencode", "stats", "--days", str(t.tm_mday - 1), "--json"], capture_output=True,
-                           text=True, timeout=60, stdin=subprocess.DEVNULL)
-        spent = float(json.loads(r.stdout)["cost"])
+        spent = {p["id"]: 0.0 for p in ask("auth", "list", "--format", "json")}
+        for m in ask("stats", "--days", str(t.tm_mday - 1), "--json").get("models") or []:
+            pid = m["model"]["providerID"]
+            spent[pid] = spent.get(pid, 0.0) + float(m.get("cost") or 0)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return
     nxt = time.mktime((t.tm_year + (t.tm_mon == 12), t.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1))
-    save("opencode", {"spent": spent, "limit": None, "reset": nxt, "at": time.time()})
+    save("opencode", {"providers": spent, "spent": sum(spent.values()), "limit": None, "reset": nxt, "at": time.time()})
 
 
 def opencode_usage(now, wait=False):
-    """[("mo", None, reset, "$spent")]: a spend, with no gauge."""
+    """[("oc <provider>", [("mo", None, reset, "$spent")])], one per provider: a spend, with no gauge."""
     try:
         c = saved("opencode", opencode_fetch, now, wait)
         reset = c.get("reset")
-        return [("mo", None, reset if reset and reset > now else None, "$%.2f" % c["spent"])]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+        reset = reset if reset and reset > now else None
+        out = [("oc " + OPENCODE_NAMES.get(pid, pid), [("mo", None, reset, "$%.2f" % cost)])
+               for pid, cost in sorted(c["providers"].items())]
+        return out or [("opencode", None)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return [("opencode", None)]
 
 
 def agy_usage(now, wait=False):
@@ -444,12 +456,12 @@ def frame(lead, rows, usage, w, now, motion=True):
                 part += " " + DIM + win[3] + OFF
             parts.append(part)
         hot = any(win[1] is not None and win[1] >= 80 for win in wins)
-        line = pad(cli, 8) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
+        line = pad(cli, 9) + " " + "  ".join(parts) + ("  " + WARN + B + "⚠" + OFF if hot and pulse else "")
         if vis(line) <= inner:
             u.append(line)
         else:                                     # narrow: one window per line
             for k, part in enumerate(parts):
-                u.append(pad(cli if k == 0 else "", 8) + " " + part)
+                u.append(pad(cli if k == 0 else "", 9) + " " + part)
     if none:
         u.append(DIM + "    ".join(c + "  —" for c in none) + OFF)
     return out + box("usage", "", u, w, AGENT)
@@ -472,7 +484,7 @@ def main():
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
                 usage = [("claude", claude_usage(now)), ("codex", codex_usage(now)), ("cursor", cursor_usage(now, wait=a.once))]
                 usage += agy_usage(now, wait=a.once)
-                usage.append(("opencode", opencode_usage(now, wait=a.once)))
+                usage += opencode_usage(now, wait=a.once)
                 data, read_at = (lead, rows, usage), now
             else:                                  # keep the clocks of running stages ticking
                 for r in data[1]:

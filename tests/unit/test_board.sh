@@ -140,14 +140,19 @@ printf '#!/bin/sh\nexit 1\n' > "$T/bin/agy"
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'agy gem +wk .*100%' && ok agy_cached_when_it_fails || bad agy_cached_when_it_fails "$("$BOARD" --lead 7 --once | plain)"
 rm -f "$T/bin/agy" "$XDG_STATE_HOME/litterbox/usage/agy.json"
 
-# OpenCode: this month's spend from `opencode stats` (a fake opencode), with no gauge.
+# OpenCode: this month's spend for each signed-in provider (a fake opencode), with no gauge. Meta is "muse".
 cat > "$T/bin/opencode" <<'OC'
 #!/bin/sh
-[ "$1 $2 $4" = "stats --days --json" ] && echo '{"range":{},"cost":0.04627}'
+case "$*" in
+  "auth list --format json") echo '[{"id":"google","name":"Gemini API key"},{"id":"meta","name":"Meta"}]' ;;
+  stats\ --days\ *\ --json) echo '{"cost":0.04627,"models":[{"model":{"id":"gemini-4-neon","providerID":"google"},"cost":0.03},{"model":{"id":"x","providerID":"google"},"cost":0.01627}]}' ;;
+  *) exit 1 ;;
+esac
 OC
 chmod +x "$T/bin/opencode"
 oc=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
-grep -qE 'opencode +mo .*[$]0[.]05' <<<"$oc" && ! grep -qE 'opencode .*▰' <<<"$oc" && ok opencode_spend || bad opencode_spend "$oc"
+grep -qE 'oc google +mo .*[$]0[.]05' <<<"$oc" && grep -qE 'oc muse +mo .*[$]0[.]00' <<<"$oc" && ! grep -qE 'oc .*▰' <<<"$oc" &&
+  ok opencode_spend_per_provider || bad opencode_spend_per_provider "$oc"
 rm -f "$T/bin/opencode" "$XDG_STATE_HOME/litterbox/usage/opencode.json"
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'opencode +—' && ok opencode_without_stats || bad opencode_without_stats "$("$BOARD" --lead 7 --once | plain)"
 
