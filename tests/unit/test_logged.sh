@@ -174,12 +174,26 @@ check("log_write_failure_is_not_fatal", code == 0 and "also-shown" in out and "l
 
 # 3. A stop right after the fork (before the relay starts) is handled: no traceback, nothing runs.
 marker = os.path.join(t, "ran-after-fork")
+ready = os.path.join(t, "fork-ready")
+# Synchronize with the parent after fork: startup time on CI is unpredictable.
+# Keep the gate closed until SIGTERM is pending, while logged.main has it blocked.
 p, m, s = patched(["sh", "-c", "touch %s" % marker],
-                  "real = pty.fork\ndef fork():\n    r = real()\n    r[0] and time.sleep(0.6)\n    return r\npty.fork = fork")
-time.sleep(0.25); p.send_signal(signal.SIGTERM)
+                  ("real = pty.fork\ndef fork():\n    r = real()\n"
+                   "    if r[0]:\n        open(%r, 'w').close()\n"
+                   "        deadline = time.monotonic() + 10\n"
+                   "        while signal.SIGTERM not in signal.sigpending():\n"
+                   "            if time.monotonic() >= deadline: raise RuntimeError('no stop signal')\n"
+                   "            time.sleep(0.01)\n"
+                   "    return r\npty.fork = fork") % ready)
+deadline = time.monotonic() + 10
+while not os.path.exists(ready) and p.poll() is None and time.monotonic() < deadline:
+    time.sleep(0.01)
+forked = os.path.exists(ready)
+if p.poll() is None:
+    p.send_signal(signal.SIGTERM)
 code, out = finish(p, m, 8)
 time.sleep(0.3)
-check("stop_right_after_fork", code == 128 + signal.SIGTERM and "Traceback" not in out and not os.path.exists(marker), "code=%s ran=%s %s" % (code, os.path.exists(marker), out[-300:]))
+check("stop_right_after_fork", forked and code == 128 + signal.SIGTERM and "Traceback" not in out and not os.path.exists(marker), "forked=%s code=%s ran=%s %s" % (forked, code, os.path.exists(marker), out[-300:]))
 PEOF
 ); harness=$?
 [ "$harness" = 0 ] || bad harness "the test script itself failed (exit $harness)"
