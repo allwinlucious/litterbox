@@ -56,6 +56,13 @@ long=$(python3 -c 'import sys; print(max(len(l) for l in sys.stdin.read().split(
 printf '{"rate_limits":{"five_hour":{"used_percentage":90,"resets_at":1000}}}' | "$SL" >/dev/null
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -qE 'claude .*5h .*  0%' && ok passed_reset_is_zero || bad passed_reset_is_zero "$("$BOARD" --lead 7 --once | plain)"
 
+# A second Claude account (~/.claude-NAME with a login) gets a line of its own.
+mkdir -p "$HOME/.claude-2" "$HOME/.claude-old"; echo '{"oauthAccount":{}}' > "$HOME/.claude-2/.claude.json"; echo '{}' > "$HOME/.claude-old/.claude.json"
+printf '{"rate_limits":{"five_hour":{"used_percentage":64}}}' | CLAUDE_CONFIG_DIR="$HOME/.claude-2" "$SL" >/dev/null
+two=$(COLUMNS=100 "$BOARD" --lead 7 --once | plain)
+grep -qE 'claude 2 .*5h .* 64%' <<<"$two" && grep -qE 'claude +.*5h .*  0%' <<<"$two" && ! grep -q 'claude old' <<<"$two" && ok second_claude_account || bad second_claude_account "$two"
+rm -rf "$HOME/.claude-2" "$HOME/.claude-old"
+
 printf '[{"id":1,"tabs":[{"windows":[%s]}]}]' "$(win 7 "" "" "" lead)" > "$KLS"
 COLUMNS=100 "$BOARD" --lead 7 --once | plain | grep -q 'no agents yet' && ok no_stages_yet || bad no_stages_yet "$("$BOARD" --lead 7 --once | plain)"
 rm -rf "$HOME/.codex" "$XDG_STATE_HOME/litterbox/usage"

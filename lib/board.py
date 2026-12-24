@@ -171,9 +171,23 @@ def window(label, pct, reset, now):
     return (label, float(pct), reset)
 
 
-def claude_usage(now):
+def claude_lines(now):
+    """[(label, windows)], one line per Claude account: ~/.claude, and each ~/.claude-NAME with a
+    login of its own. The status line saves each one's figures."""
+    names = ["claude"]
+    for d in sorted(glob.glob(os.path.expanduser("~/.claude-*"))):
+        try:
+            with open(os.path.join(d, ".claude.json")) as f:
+                if "oauthAccount" in json.load(f):
+                    names.append(os.path.basename(d)[1:])
+        except (OSError, ValueError):
+            pass
+    return [(n.replace("-", " ", 1), claude_usage(now, n)) for n in names]
+
+
+def claude_usage(now, account="claude"):
     try:
-        with open(os.path.join(STATE, "usage", "claude.json")) as f:
+        with open(os.path.join(STATE, "usage", account + ".json")) as f:
             rl = json.load(f)
         out = []
         for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
@@ -550,7 +564,7 @@ def main():
             now = time.time()
             if data is None or now - read_at >= 2:
                 lead, rows = stages.read(kitty_ls(), a.lead, processes(), now)
-                usage = [("claude", claude_usage(now))] + codex_lines(now, wait=a.once) + [("cursor", cursor_usage(now, wait=a.once))]
+                usage = claude_lines(now) + codex_lines(now, wait=a.once) + [("cursor", cursor_usage(now, wait=a.once))]
                 usage += agy_usage(now, wait=a.once)
                 usage += opencode_usage(now, wait=a.once)
                 data, read_at = (lead, rows, usage), now

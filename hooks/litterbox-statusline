@@ -5,7 +5,9 @@
 rl=$(jq -c '.rate_limits | objects' 2>/dev/null) || exit 0
 [ -n "$rl" ] || exit 0
 d=${XDG_STATE_HOME:-$HOME/.local/state}/litterbox/usage
-mkdir -p "$d" && printf '%s\n' "$rl" > "$d/claude.json.$$" && mv -f "$d/claude.json.$$" "$d/claude.json"
+# a second account (CLAUDE_CONFIG_DIR=~/.claude-NAME) saves its own claude-NAME.json
+n=claude; case ${CLAUDE_CONFIG_DIR##*/} in .claude-?*) n=${CLAUDE_CONFIG_DIR##*/}; n=${n#.} ;; esac
+mkdir -p "$d" && printf '%s\n' "$rl" > "$d/$n.json.$$" && mv -f "$d/$n.json.$$" "$d/$n.json"
 jq -r '[(.five_hour.used_percentage | numbers | "5h \(round)%"), (.seven_day.used_percentage | numbers | "7d \(round)%")]
        | join(" · ")' <<<"$rl" 2>/dev/null
 exit 0
