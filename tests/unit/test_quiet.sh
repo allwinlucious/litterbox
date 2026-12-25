@@ -44,6 +44,33 @@ touch "$T/gone"; sleep 1
 kill -0 "$w" 2>/dev/null && { kill "$w"; bad ends_when_window_gone "still running"; } || ok ends_when_window_gone
 rm -f "$T/gone"
 
+# A prompt it knows marks "needs" at once, without waiting for the screen to go quiet.
+show() { printf '%s\n' "$@" > "$T/screen"; }
+prompts() { # AGENT NAME WANT(needs|busy) SCREEN-LINE...
+  local agent=$1 name=$2 want=$3 got=busy; shift 3
+  state running; : > "$KLOG"; show "$@"; rm -rf "$T/state/litterbox/quiet"
+  LITTERBOX_QUIET=60 "$ROOT/lib/quiet-watch" "$agent" 7 & w=$!
+  wait_for 'agent_state=needs' 2 && got=needs; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  [ "$got" = "$want" ] && ok "$name" || bad "$name" "got=$got"
+}
+prompts cursor cursor_run_command  needs "Run this command?" " -> Run (once) (y)" "    Skip (esc or n)"
+prompts cursor cursor_write_file   needs "Write to this file?" "Proceed (y)" "Reject & propose changes (p)"
+prompts cursor cursor_allow        needs "  Allow this tool (y)"
+prompts cursor cursor_working      busy  "Reading files" "ctrl+c to stop"
+prompts cursor cursor_old_text     busy  "Skip (esc or n)" 1 2 3 4 5 6 7 8 9
+prompts agy    agy_permission      needs "Run rm?" "up/down Navigate - tab Amend - f full diff" "esc to cancel"
+prompts agy    agy_question        needs "Which one?" "up/down Navigate - enter Select - esc Skip" "esc to cancel"
+prompts agy    agy_trust           needs "Do you trust the contents of this project?" "> Yes, I trust this folder" "enter Confirm"
+prompts agy    agy_slash_menu      busy  "up/down Navigate - enter Select - tab Complete" "esc to cancel"
+prompts agy    agy_quotes_a_prompt busy  "Run (once) (y)" "Skip (esc or n)"
+
+# Answering the prompt returns it to running.
+state running; : > "$KLOG"; rm -rf "$T/state/litterbox/quiet"; show "Run this command?" "Skip (esc or n)"
+LITTERBOX_QUIET=60 "$ROOT/lib/quiet-watch" cursor 7 & w=$!; wait_for 'agent_state=needs' 2
+state needs; : > "$KLOG"; show "Running npm test" "ctrl+c to stop"
+wait_for 'agent_state=running' 3 && ok answered_prompt_is_running || bad answered_prompt_is_running "$(cat "$KLOG")"
+kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+
 # The hook starts it on "running" for Cursor and Antigravity only, and only when the agent
 # itself has a terminal: an agent run headless from a lead's window must not watch that window.
 state running

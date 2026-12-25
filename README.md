@@ -41,7 +41,7 @@ Running several coding agents in one terminal gets messy fast. You can't tell wh
 
 ## Features
 
-- **Tab status at a glance.** Tabs turn blue while an agent works, orange when it needs you, red when it fails, and clear when it's done. Cursor and Antigravity have no hook for "needs you", so their tab turns orange when their screen hasn't changed for 45 seconds mid-turn (set `LITTERBOX_QUIET` to change it), and blue again as soon as it does. If you're looking elsewhere, you get the bell and a desktop alert such as *"Codex · Completed in web"*.
+- **Tab status at a glance.** Tabs turn blue while an agent works, orange when it needs you, red when it fails, and clear when it's done. Cursor and Antigravity have no hook for "needs you", so their tab turns orange within seconds of a prompt it recognises on screen, or else when the screen hasn't changed for 45 seconds mid-turn (set `LITTERBOX_QUIET` to change it), and blue again once you answer. If you're looking elsewhere, you get the bell and a desktop alert such as *"Codex · Completed in web"*.
 - **Helpers that stay out of your way.** Agents open dev servers, test watchers and shells in one column beside themselves with `kpane`, read their output, and close them when finished. Your focus never moves.
 - **Images in the terminal.** Agents show screenshots and plots in a split with `kpane image`, using `kitten icat`.
 - **Workflow stages as tabs.** `stage review -- codex review --base main` runs a step of your workflow in its own tab and returns its exit code. Outside kitty, the same line just runs the command.
