@@ -10,6 +10,9 @@ the caller opened can be read, typed into or closed.
   kpane image FILE_OR_URL [...]          show images (kitten icat); reuses one viewer
   kpane ls                               list your helpers
   kpane board                            the agents board: your stage tabs and each CLI's usage
+  kpane remote set NAME --title T --place pc|cloud|TEXT --cli C --model M --state running|waiting|review|done|failed
+                       [--since UNIX] [--note TEXT] [--url URL] [--lead ID]
+  kpane remote rm NAME                   show on the board an agent that works elsewhere, or take it off
   kpane read ID [--lines N]              last N lines of a helper (default 60)
   kpane send ID TEXT [--enter]           type into one of your helpers
   kpane close ID... | --all
@@ -29,6 +32,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import remote  # noqa: E402
 from kittylib import state_dir, KittyError, Layout, die, equalize_column, kitten, launch, own_window_id, send_text, side_column  # noqa: E402
 
 OWNER_VAR, ROLE_VAR = "helper_of", "kpane_role"
@@ -213,6 +217,17 @@ def main():
     pn = sub.add_parser("panels")
     pn.add_argument("--panel", action="append", default=[], metavar="TITLE=CMD", help="a panel; write --panel=TITLE=CMD when TITLE starts with -")
     sub.add_parser("board", help="the agents board beside you: your stage tabs and each CLI's usage")
+    rm = sub.add_parser("remote").add_subparsers(dest="action", required=True)
+    rs = rm.add_parser("set")
+    rs.add_argument("name")
+    for opt in ("title", "place", "cli", "model"):
+        rs.add_argument("--" + opt, required=True)
+    rs.add_argument("--state", required=True, choices=remote.STATES)
+    rs.add_argument("--since", type=float)
+    rs.add_argument("--note", default="")
+    rs.add_argument("--url")
+    rs.add_argument("--lead", type=int)
+    rm.add_parser("rm").add_argument("name")
     wt = sub.add_parser("wait")
     wt.add_argument("id", type=int)
     wt.add_argument("--timeout", type=float)
@@ -221,6 +236,17 @@ def main():
         title, eq, cmd = panel.partition("=")
         if not (title and eq and cmd):
             die("kpane: a panel is TITLE=COMMAND, both not empty: %r" % panel, 2)
+
+    if a.cmd == "remote":                        # works outside kitty too
+        try:
+            if a.action == "rm":
+                remote.remove(a.name)
+            else:
+                remote.write(a.name, {k: getattr(a, k) for k in
+                                      ("title", "place", "cli", "model", "state", "since", "note", "url", "lead")})
+        except (ValueError, OSError) as e:
+            die("kpane remote: %s" % e, 2)
+        return
 
     if not os.environ.get("KITTY_LISTEN_ON") or not os.environ.get("KITTY_WINDOW_ID"):
         die("kpane: not inside kitty with remote control on", 3)

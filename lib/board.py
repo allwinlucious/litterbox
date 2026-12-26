@@ -3,6 +3,9 @@
 
   board.py --lead WINDOW [--once]      (kpane board opens it beside you)
 
+Agents that work elsewhere come from the files `kpane remote set` writes; with any of
+them, the agents are grouped by place.
+
 Each stage's state comes from litterbox's hooks (agent_state) or, once it ended,
 from its exit file. The CLI and model come from the processes in its window.
 Usage: Codex from its session files, Claude Code from what litterbox-statusline
@@ -24,7 +27,10 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.request
+
+import remote
 
 CLIS = ("claude", "codex", "cursor-agent", "agy", "opencode")
 INTERPRETERS = ("node", "bun", "sh", "bash", "zsh", "python3")
@@ -38,11 +44,17 @@ def rgb(h):
 MAIN, AGENT, OK, AMBER, WARN, DIM, FAINT = map(rgb, ("#7dd3fc", "#c4b5fd", "#86efac", "#fcd34d", "#fca5a5",
                                                      "#6b7280", "#3f4654"))
 B, OFF = "\x1b[1m", "\x1b[0m"
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+ANSI = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\")     # colours and hyperlinks
+
+
+def width(c):
+    if unicodedata.combining(c):
+        return 0
+    return 2 if unicodedata.east_asian_width(c) in "WF" else 1
 
 
 def vis(s):
-    return len(ANSI.sub("", s))
+    return sum(map(width, ANSI.sub("", s)))
 
 
 def pad(s, n):
@@ -51,7 +63,15 @@ def pad(s, n):
 
 def cut(s, n):
     """Clip plain text to n columns."""
-    return s if len(s) <= n else s[:max(n - 1, 0)] + "…"
+    if vis(s) <= n:
+        return s
+    out, used = "", 0
+    for c in s:
+        used += width(c)
+        if used > n - 1:
+            break
+        out += c
+    return out + "…"
 
 
 def clean(s):
@@ -491,7 +511,48 @@ def gauge(pct, cells=5):
     return (WARN if pct >= 80 else MAIN) + "▰" * full + FAINT + "▱" * (cells - full) + OFF
 
 
-def frame(lead, rows, usage, w, now, motion=True):
+PLACES = {"mac": "Mac", "pc": "PC", "cloud": "Cloud"}
+
+
+def place_of(e):
+    return PLACES.get(e["place"].lower(), e["place"] or "elsewhere")
+
+
+def row(elbow, name, who, color, mark, word, secs, inner, now, live, url="", dim=False):
+    """One agent: the rail from the lead, on which a light runs while it works, then name, model, state and time."""
+    name_w = 14 if inner >= 66 else 9
+    name = cut(name or "-", name_w)
+    if url:
+        name = "\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\" % (url, name)
+    cols = " " + pad((DIM if dim else B) + name + OFF, name_w + 1)
+    if inner >= 58:
+        cols += pad(DIM + cut(who or "-", 18) + OFF, 19)
+    cols += color + mark + OFF + (" " + pad(color + word + OFF, 10) if inner >= 36 else "") + DIM + "%6s" % secs + OFF
+    return FAINT + " " + elbow + OFF + rail(max(inner - 2 - vis(cols), 0), now, live) + cols
+
+
+def elsewhere(e, elbow, pipe, inner, now, motion, phase):
+    """The lines of one agent from the remote files: its row, then its note or how old the news is."""
+    age = now - e["at"]
+    stale = e["ended"] is None and age >= remote.OLD
+    state = e["state"]
+    pulse = math.sin(now * 5) > 0 or not motion
+    spin = "◐◓◑◒"[int(now / 0.15) % 4] if motion else "◐"
+    color, mark = {"running": (MAIN, spin), "waiting": (AMBER, "◌"), "review": (AGENT, "◇"),
+                   "done": (OK, "✓"), "failed": (WARN, "✗")}[state]
+    if stale:
+        color = DIM
+    secs = "-" if e["since"] is None else clock((e["ended"] or (e["at"] if stale else now)) - e["since"])
+    out = [row(elbow, e["title"], (e["cli"] + " " + e["model"]).strip(), color, mark, state, secs, inner,
+               now + phase, state == "running" and not stale and motion, e["url"], stale)]
+    note = "  ·  ".join(x for x in ("no news for %d min" % (age // 60) if stale else "", e["note"]) if x)
+    if note:
+        color = AMBER if state == "waiting" and not stale and pulse else DIM
+        out.append(FAINT + " " + pipe + OFF + "   " + color + cut(note, inner - 5) + OFF)
+    return out
+
+
+def frame(lead, rows, usage, w, now, motion=True, others=()):
     inner = w - 4
     spin = "◐◓◑◒"[int(now / 0.15) % 4] if motion else "◐"
     pulse = math.sin(now * 5) > 0 or not motion
@@ -499,21 +560,29 @@ def frame(lead, rows, usage, w, now, motion=True):
     lines = []
     if lead:
         lines.append(cut(MAIN + "◆" + OFF + " lead  " + DIM + who(lead) + OFF, 999))
-    wide = inner >= 58
+    places = {}
+    for e in others:
+        places.setdefault(place_of(e), []).append(e)
+
+    def heading(place):
+        lines.append(AGENT + B + " " + cut(place, inner - 1) + OFF)
+
+    if others and (rows or "Mac" in places):
+        heading("Mac")
     for i, r in enumerate(rows):
         live = r["state"] == "working"
-        mark = {"working": MAIN + spin, "needs": (B + AMBER if pulse else AMBER) + "●", "done": OK + "✓",
-                "failed": WARN + "✗"}[r["state"]] + OFF
-        word = {"working": MAIN + "working", "needs": (B + AMBER if pulse else DIM + AMBER) + "needs you",
-                "done": OK + "done", "failed": WARN + "failed"}[r["state"]] + OFF
-        name_w = 14 if inner >= 70 else 9
-        cols = " " + pad(B + cut(r["name"], name_w) + OFF, name_w + 1)
-        if wide:
-            cols += pad(DIM + cut(who(r), 18) + OFF, 19)
-        cols += mark + " " + pad(word, 10) + DIM + "%6s" % clock(r["secs"]) + OFF
-        elbow = "└" if i == len(rows) - 1 else "├"
-        lines.append(FAINT + " " + elbow + OFF + rail(inner - 2 - vis(cols), now + i * 0.37, live and motion) + cols)
-    if not rows:
+        color, mark, word = {"working": (MAIN, spin, "working"),
+                             "needs": ((B if pulse else DIM) + AMBER, "●", "needs you"),
+                             "done": (OK, "✓", "done"), "failed": (WARN, "✗", "failed")}[r["state"]]
+        elbow = "└" if i == len(rows) - 1 and "Mac" not in places else "├"
+        lines.append(row(elbow, r["name"], who(r), color, mark, word, clock(r["secs"]), inner, now + i * 0.37, live and motion))
+    for place in sorted(places, key=lambda p: ({"Mac": 0, "PC": 1, "Cloud": 2}.get(p, 3), p)):
+        if place != "Mac":
+            heading(place)
+        for i, e in enumerate(places[place]):
+            last = i == len(places[place]) - 1
+            lines += elsewhere(e, "└" if last else "├", " " if last else "│", inner, now, motion, i * 0.37)
+    if not rows and not others:
         lines.append(DIM + "  no agents yet" + OFF)
     out = box("agents", "", lines, w, MAIN)
 
@@ -567,14 +636,14 @@ def main():
                 usage = claude_lines(now) + codex_lines(now, wait=a.once) + [("cursor", cursor_usage(now, wait=a.once))]
                 usage += agy_usage(now, wait=a.once)
                 usage += opencode_usage(now, wait=a.once)
-                data, read_at = (lead, rows, usage), now
+                data, read_at = (lead, rows, usage, remote.entries(a.lead, now)), now
             else:                                  # keep the clocks of running stages ticking
                 for r in data[1]:
                     if r["state"] in ("working", "needs"):
                         r["secs"] += 0.11
             size = shutil.get_terminal_size((80, 24))
             w = max(min(size.columns, 100), 30)
-            text = frame(*data, w, now, motion=not a.once)
+            text = frame(*data[:3], w, now, motion=not a.once, others=data[3])
             if a.once:
                 print("\n".join(text))
                 return 0

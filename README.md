@@ -113,6 +113,7 @@ kpane run --hold -- npm test                    # keep the output after it exits
 kpane shell                                     # a shell for you
 kpane image shot.png                            # show images
 kpane board                                     # the agents board: stages and usage
+kpane remote set NAME --title T --place cloud --cli claude --model opus --state running   # an agent elsewhere, on the board
 kpane ls                                        # list your helpers
 kpane read <id> --lines 80                      # read a helper's output
 kpane close <id> | --all
@@ -165,6 +166,8 @@ The title is everything before the first `=`, the command everything after it; n
 
 Dots run along the line of a working agent, "needs you" pulses, and a limit at 80% or more turns red. States come from the same hooks as the tab colours, and the CLI and model from the processes in each tab. Codex usage comes from Codex itself (its app-server), every 2 minutes, one line per account: `~/.codex`, and each `~/.codex-NAME` folder with a login of its own, shown as `codex NAME`; with one account and no answer, from its newest session file. Cursor's (team and Enterprise plans) is this month's spend against your limit, as `mo 92% $1155/$1250`: every 5 minutes the board asks Cursor, with the login the Cursor CLI saved in the macOS keychain, and saves only the numbers, in `usage/cursor.json` under the state folder, readable only by you. Antigravity's comes from `agy usage --json`, also every 5 minutes, one line per model group (`gem` for Gemini, `c+g` for Claude and GPT), saved in `usage/agy.json`; once a group's weekly window is full, its 5h window is left out, since it no longer matters. OpenCode's is what it has spent this month on each signed-in provider, from `opencode stats`, one line each, as `oc google mo $1.20` (Meta shows as `oc muse`), with no gauge: an API key has no limit to show. It counts the sessions OpenCode still has, so deleting sessions lowers it. Claude Code's comes from litterbox's status line, which the installer adds if you have none; it shows `5h 60% · 7d 32%` under the prompt. Running `kpane board` again replaces the board.
 
+**Agents elsewhere.** The board also shows agents that are not tabs here, such as cloud sessions or sessions on another computer, from one JSON file each in `remote/` under the state folder. `kpane remote set NAME --title … --place … --cli … --model … --state …` writes one and `kpane remote rm NAME` removes it; anything that can run a command can feed the board. With such entries the agents are grouped by place (Mac, PC, Cloud), and a title with a `--url` is a clickable link. An entry with no update for 10 minutes is dimmed as "no news for N min", a done or failed one leaves after 10 minutes, and `--lead ID` keeps one to that lead's board.
+
 Running a stage again replaces its tab. `--timeout S` stops waiting with exit 124 while the stage keeps running; `kpane wait <id>` picks it up again.
 
 **Tip:** list your stages in the skill's frontmatter, as in `metadata: {stages: "plan build review test docs lint push pr ci"}`.
@@ -193,6 +196,7 @@ With [agent teams](https://code.claude.com/docs/en/agent-teams) on, Claude Code 
 | `bin/kpane` | Helper windows and stage tabs |
 | `bin/stage`, `bin/stage-run` | Workflow stages: a tab in kitty, inline elsewhere |
 | `lib/board.py` | The agents board (`kpane board`) |
+| `lib/remote.py` | Board entries for agents that work elsewhere (`kpane remote`) |
 | `hooks/litterbox-statusline` | Claude Code status line: shows usage and saves it for the board |
 | `tmux-shim/` | The tmux stand-in for Claude Code teammates |
 | `shell/init.sh` | Starts `claude` with the stand-in |
